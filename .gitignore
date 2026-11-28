@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Chave local da API do Grok. Nao versionar.
+**/appsettings.Local.json

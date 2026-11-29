@@ -33,7 +33,6 @@
             </Grid>
         </Border>
 
-        <!-- Player oculto só para tracking de mão (pinça / hover) -->
         <MediaPlayerElement
             x:Name="TrackingPreview"
             Width="1"
@@ -43,53 +42,144 @@
             AreTransportControlsEnabled="False"
             AutoPlay="False" />
 
-        <StackPanel
-            x:Name="MainChrome"
+        <Button
+            x:Name="SettingsButton"
+            Content="&#xE713;"
+            FontFamily="Segoe Fluent Icons"
+            FontSize="16"
+            Width="44"
+            Height="44"
+            Padding="0"
+            Margin="20"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Style="{StaticResource GhostButton}"
+            Click="OnToggleSettings"
+            ToolTipService.ToolTip="Configuracoes" />
+
+        <TextBlock
+            x:Name="Caption"
+            Text="OCIOSO"
+            Margin="24,0,24,36"
             VerticalAlignment="Bottom"
             HorizontalAlignment="Center"
-            Spacing="20"
-            Margin="24,0,24,36">
-            <TextBlock
-                x:Name="Caption"
-                Text="OCIOSO"
+            FontFamily="{StaticResource Inter}"
+            FontSize="11"
+            FontWeight="Normal"
+            CharacterSpacing="240"
+            Foreground="{StaticResource CaptionBrush}" />
+
+        <!-- Painel de configuracoes (secoes) -->
+        <Grid
+            x:Name="SettingsLayer"
+            Visibility="Collapsed"
+            Background="#F208090C">
+            <Border
+                Width="520"
+                MaxWidth="920"
+                Margin="24"
+                Padding="28,24"
                 HorizontalAlignment="Center"
-                FontFamily="{StaticResource Inter}"
-                FontSize="11"
-                FontWeight="Normal"
-                CharacterSpacing="240"
-                Foreground="{StaticResource CaptionBrush}" />
+                VerticalAlignment="Center"
+                Background="#12000000"
+                BorderBrush="{StaticResource GhostBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="720">
+                    <StackPanel Spacing="28">
+                        <Grid>
+                            <TextBlock
+                                Text="CONFIGURACOES"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="12"
+                                CharacterSpacing="280"
+                                Foreground="{StaticResource CaptionBrush}"
+                                VerticalAlignment="Center" />
+                            <Button
+                                Content="FECHAR"
+                                Style="{StaticResource GhostButton}"
+                                HorizontalAlignment="Right"
+                                Click="OnToggleSettings" />
+                        </Grid>
 
-            <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
-                <ComboBox
-                    x:Name="InputDeviceCombo"
-                    Style="{StaticResource GhostComboBox}"
-                    PlaceholderText="ENTRADA"
-                    SelectionChanged="OnInputDeviceChanged" />
-                <ComboBox
-                    x:Name="OutputDeviceCombo"
-                    Style="{StaticResource GhostComboBox}"
-                    PlaceholderText="SAIDA"
-                    SelectionChanged="OnOutputDeviceChanged" />
-            </StackPanel>
+                        <StackPanel Spacing="12">
+                            <TextBlock
+                                Text="AUDIO"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="Dispositivos de entrada e saida"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
+                            <ComboBox
+                                x:Name="InputDeviceCombo"
+                                Style="{StaticResource GhostComboBox}"
+                                PlaceholderText="ENTRADA"
+                                HorizontalAlignment="Stretch"
+                                MaxWidth="999"
+                                SelectionChanged="OnInputDeviceChanged" />
+                            <ComboBox
+                                x:Name="OutputDeviceCombo"
+                                Style="{StaticResource GhostComboBox}"
+                                PlaceholderText="SAIDA"
+                                HorizontalAlignment="Stretch"
+                                MaxWidth="999"
+                                SelectionChanged="OnOutputDeviceChanged" />
+                        </StackPanel>
 
-            <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
-                <ComboBox
-                    x:Name="CameraDeviceCombo"
-                    Style="{StaticResource GhostComboBox}"
-                    PlaceholderText="CAMERA"
-                    MinWidth="180"
-                    SelectionChanged="OnCameraDeviceChanged" />
-                <Button
-                    x:Name="PreviewToggleButton"
-                    Content="PREVIEW"
-                    Style="{StaticResource GhostButton}"
-                    Click="OnTogglePreview" />
-            </StackPanel>
+                        <Border Height="1" Background="#22FFFFFF" />
 
-            <StackPanel Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center">
-                <Button x:Name="MicButton" Content="MICROFONE" Style="{StaticResource GhostButton}" />
-                <Button x:Name="StopButton" Content="INTERROMPER" Style="{StaticResource GhostButton}" Click="OnInterrupt" />
-            </StackPanel>
-        </StackPanel>
+                        <StackPanel Spacing="12">
+                            <TextBlock
+                                Text="CAMERA"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="Visao para hover e pinca na malha"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
+                            <ComboBox
+                                x:Name="CameraDeviceCombo"
+                                Style="{StaticResource GhostComboBox}"
+                                PlaceholderText="CAMERA"
+                                HorizontalAlignment="Stretch"
+                                MaxWidth="999"
+                                SelectionChanged="OnCameraDeviceChanged" />
+                            <Button
+                                x:Name="PreviewToggleButton"
+                                Content="PREVIEW"
+                                Style="{StaticResource GhostButton}"
+                                HorizontalAlignment="Left"
+                                Click="OnTogglePreview" />
+                        </StackPanel>
+
+                        <Border Height="1" Background="#22FFFFFF" />
+
+                        <StackPanel Spacing="12">
+                            <TextBlock
+                                Text="JANELA"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <Button
+                                x:Name="FullScreenToggleButton"
+                                Content="TELA CHEIA"
+                                Style="{StaticResource GhostButton}"
+                                HorizontalAlignment="Left"
+                                Click="OnToggleFullScreen" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

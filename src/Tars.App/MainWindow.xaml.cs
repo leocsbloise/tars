@@ -5,7 +5,6 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.UI;
@@ -35,10 +34,10 @@ public sealed partial class MainWindow : Window
     private float _pinchPanBaseX;
     private float _pinchPanBaseY;
     private bool _pinching;
-    private bool _holdingMic;
     private bool _suppressDeviceEvents;
     private bool _suppressCameraEvents;
     private bool _previewVisible;
+    private bool _settingsOpen;
     private bool _mirrorPreview = true;
     private bool _visionBusy;
     private string? _captionOverride;
@@ -48,8 +47,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         SystemBackdrop = null;
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-            presenter.Maximize();
+        EnterFullScreen();
+        FullScreenToggleButton.Content = "JANELA";
 
         _normalHand.Attach(HandOverlay);
 
@@ -62,14 +61,29 @@ public sealed partial class MainWindow : Window
         };
         _visionTimer.Tick += OnVisionTick;
 
-        MicButton.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnMicPressed), true);
-        MicButton.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnMicReleased), true);
-        MicButton.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnMicReleased), true);
-        MicButton.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnMicReleased), true);
-
         Closed += OnClosed;
         _ = InitializeVisionAsync();
         _ = _client.RunAsync(_lifetime.Token);
+    }
+
+    private void EnterFullScreen()
+    {
+        AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+    }
+
+    private void ExitFullScreen()
+    {
+        AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+            presenter.Maximize();
+    }
+
+    private void ToggleFullScreen()
+    {
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen)
+            ExitFullScreen();
+        else
+            EnterFullScreen();
     }
 
     private async Task InitializeVisionAsync()
@@ -102,6 +116,9 @@ public sealed partial class MainWindow : Window
 
     private void OnDraw(ICanvasAnimatedControl sender, CanvasAnimatedDrawEventArgs args)
     {
+        if (_settingsOpen)
+            return;
+
         var mode = (ShellMode)Volatile.Read(ref _mode);
         var level = BitConverter.Int32BitsToSingle(Volatile.Read(ref _targetAudioBits));
         var hand = BitConverter.Int32BitsToSingle(Volatile.Read(ref _handPresenceBits));
@@ -119,46 +136,56 @@ public sealed partial class MainWindow : Window
             handY);
     }
 
-    private async void OnMicPressed(object sender, PointerRoutedEventArgs args)
+    private async void OnToggleSettings(object sender, RoutedEventArgs args)
     {
-        if (_holdingMic)
-            return;
-
-        _holdingMic = true;
-        MicButton.CapturePointer(args.Pointer);
-        SetMode(ShellMode.Listening);
-        if (!await _client.SendAsync(new WireMessage { Type = WireMessageType.ListenStart }))
-        {
-            _holdingMic = false;
-            MicButton.ReleasePointerCaptures();
-            ShowNotice("SEM CONEXAO");
-            SetMode(ShellMode.Idle);
-        }
-
-        args.Handled = true;
+        if (_settingsOpen)
+            await CloseSettingsAsync();
+        else
+            await OpenSettingsAsync();
     }
 
-    private async void OnMicReleased(object sender, PointerRoutedEventArgs args)
+    private async Task OpenSettingsAsync()
     {
-        if (!_holdingMic)
+        if (_settingsOpen)
             return;
 
-        _holdingMic = false;
-        MicButton.ReleasePointerCaptures();
-        if (!await _client.SendAsync(new WireMessage { Type = WireMessageType.ListenStop }))
-            SetMode(ShellMode.Idle);
-
-        args.Handled = true;
-    }
-
-    private async void OnInterrupt(object sender, RoutedEventArgs args)
-    {
-        _holdingMic = false;
+        _settingsOpen = true;
+        _pinching = false;
         _captionOverride = null;
         _errorTimer.Stop();
+        ClearHandHover();
         SetLevel(0);
         SetMode(ShellMode.Idle);
+
         await _client.SendAsync(new WireMessage { Type = WireMessageType.Cancel });
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.VoicePause });
+
+        _visionTimer.Stop();
+        _normalHand.Hide();
+        CameraPanel.Visibility = Visibility.Collapsed;
+        await _camera.StopAsync();
+
+        Caption.Visibility = Visibility.Collapsed;
+        Mesh.Visibility = Visibility.Collapsed;
+        SettingsLayer.Visibility = Visibility.Visible;
+        SettingsButton.Content = "\uE8BB"; // close
+    }
+
+    private async Task CloseSettingsAsync()
+    {
+        if (!_settingsOpen)
+            return;
+
+        _settingsOpen = false;
+        SettingsLayer.Visibility = Visibility.Collapsed;
+        Caption.Visibility = Visibility.Visible;
+        Mesh.Visibility = Visibility.Visible;
+        SettingsButton.Content = "\uE713"; // settings
+
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.VoiceResume });
+        CameraPanel.Visibility = _previewVisible ? Visibility.Visible : Visibility.Collapsed;
+        await StartHandTrackingAsync();
+        ApplyCaption();
     }
 
     private async void OnInputDeviceChanged(object sender, SelectionChangedEventArgs args)
@@ -190,20 +217,33 @@ public sealed partial class MainWindow : Window
         if (_suppressCameraEvents || CameraDeviceCombo.SelectedItem is not CameraDeviceOption)
             return;
 
-        await StartHandTrackingAsync();
+        if (!_settingsOpen)
+            await StartHandTrackingAsync();
     }
 
-    private async void OnTogglePreview(object sender, RoutedEventArgs args)
+    private void OnTogglePreview(object sender, RoutedEventArgs args)
     {
         _previewVisible = !_previewVisible;
         PreviewToggleButton.Content = _previewVisible ? "OCULTAR" : "PREVIEW";
-        CameraPanel.Visibility = _previewVisible ? Visibility.Visible : Visibility.Collapsed;
-        await StartHandTrackingAsync();
+        // Preview só liga de fato ao fechar as configs (tracking retomado).
+        if (!_settingsOpen)
+            _ = StartHandTrackingAsync();
+        else
+            CameraPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnToggleFullScreen(object sender, RoutedEventArgs args)
+    {
+        ToggleFullScreen();
+        FullScreenToggleButton.Content =
+            AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
+                ? "JANELA"
+                : "TELA CHEIA";
     }
 
     private async Task StartHandTrackingAsync()
     {
-        if (CameraDeviceCombo.SelectedItem is not CameraDeviceOption option)
+        if (_settingsOpen || CameraDeviceCombo.SelectedItem is not CameraDeviceOption option)
             return;
 
         try
@@ -224,7 +264,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnVisionTick(object? sender, object args)
     {
-        if (_visionBusy || !_camera.IsRunning || _landmarker is null)
+        if (_settingsOpen || _visionBusy || !_camera.IsRunning || _landmarker is null)
             return;
 
         _visionBusy = true;
@@ -317,6 +357,9 @@ public sealed partial class MainWindow : Window
 
     private void ApplyMessage(WireMessage message)
     {
+        if (_settingsOpen && message.Type is WireMessageType.State or WireMessageType.Level or WireMessageType.Error)
+            return;
+
         switch (message.Type)
         {
             case WireMessageType.State:
@@ -399,7 +442,6 @@ public sealed partial class MainWindow : Window
 
         Volatile.Write(ref _mode, (int)mode);
         ApplyCaption();
-        ApplyButtons(mode);
     }
 
     private void SetLevel(float level)
@@ -425,26 +467,12 @@ public sealed partial class MainWindow : Window
         };
     }
 
-    private void ApplyButtons(ShellMode mode)
-    {
-        var activeBorder = (Brush)Application.Current.Resources["GhostActiveBorderBrush"];
-        var activeFill = (Brush)Application.Current.Resources["GhostActiveFillBrush"];
-        var idleBorder = (Brush)Application.Current.Resources["GhostBorderBrush"];
-
-        MicButton.BorderBrush = mode is ShellMode.Listening or ShellMode.Armed ? activeBorder : idleBorder;
-        MicButton.Background = mode == ShellMode.Listening
-            ? activeFill
-            : mode == ShellMode.Armed
-                ? new SolidColorBrush(Color.FromArgb(40, 180, 200, 220))
-                : new SolidColorBrush(Colors.Transparent);
-        StopButton.BorderBrush = mode is ShellMode.Speaking or ShellMode.Thinking ? activeBorder : idleBorder;
-        StopButton.Background = mode is ShellMode.Speaking or ShellMode.Thinking ? activeFill : new SolidColorBrush(Colors.Transparent);
-    }
-
     private async void OnClosed(object sender, WindowEventArgs args)
     {
         _lifetime.Cancel();
         _visionTimer.Stop();
+        if (_settingsOpen)
+            await _client.SendAsync(new WireMessage { Type = WireMessageType.VoiceResume });
         await _camera.DisposeAsync();
         _landmarker?.Dispose();
     }

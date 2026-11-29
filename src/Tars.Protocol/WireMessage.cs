@@ -1,0 +1,56 @@
+namespace Tars.Protocol;
+
+public static class WireMessageType
+{
+    public const string ListenStart = "ListenStart";
+    public const string ListenStop = "ListenStop";
+    public const string Cancel = "Cancel";
+    public const string State = "State";
+    public const string Level = "Level";
+    public const string Transcript = "Transcript";
+    public const string TextDelta = "TextDelta";
+    public const string Done = "Done";
+    public const string Error = "Error";
+    public const string Devices = "Devices";
+    public const string SetInputDevice = "SetInputDevice";
+    public const string SetOutputDevice = "SetOutputDevice";
+}
+
+public static class WireState
+{
+    public const string Idle = "idle";
+    public const string Armed = "armed";
+    public const string Listening = "listening";
+    public const string Thinking = "thinking";
+    public const string Speaking = "speaking";
+}
+
+public sealed class AudioDeviceInfo
+{
+    public string Id { get; set; } = "";
+
+    public string Name { get; set; } = "";
+}
+
+public sealed class WireMessage
+{
+    public string Type { get; set; } = "";
+
+    public string? State { get; set; }
+
+    public float? Value { get; set; }
+
+    public string? Text { get; set; }
+
+    public string? Message { get; set; }
+
+    public string? DeviceId { get; set; }
+
+    public AudioDeviceInfo[]? InputDevices { get; set; }
+
+    public AudioDeviceInfo[]? OutputDevices { get; set; }
+
+    public string? SelectedInputId { get; set; }
+
+    public string? SelectedOutputId { get; set; }
+}

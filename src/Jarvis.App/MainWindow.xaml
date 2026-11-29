@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Jarvis.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    Title="J.A.R.V.I.S.">
+    <Grid Background="#08090C">
+        <canvas:CanvasAnimatedControl
+            x:Name="Mesh"
+            ClearColor="#FF08090C"
+            Draw="OnDraw" />
+
+        <StackPanel
+            VerticalAlignment="Bottom"
+            HorizontalAlignment="Center"
+            Spacing="24"
+            Margin="24,0,24,36">
+            <TextBlock
+                x:Name="Caption"
+                Text="OCIOSO"
+                HorizontalAlignment="Center"
+                FontFamily="{StaticResource Inter}"
+                FontSize="11"
+                FontWeight="Normal"
+                CharacterSpacing="240"
+                Foreground="{StaticResource CaptionBrush}" />
+            <StackPanel Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center">
+                <Button x:Name="MicButton" Content="MICROFONE" Style="{StaticResource GhostButton}" />
+                <Button x:Name="StopButton" Content="INTERROMPER" Style="{StaticResource GhostButton}" Click="OnInterrupt" />
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</Window>

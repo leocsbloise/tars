@@ -4,8 +4,6 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using OpenAI;
 
-const int TypingDelayMilliseconds = 18;
-
 var configuration = new ConfigurationBuilder()
     .SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("appsettings.Local.json", optional: false)
@@ -48,46 +46,28 @@ if (!File.Exists(promptsPath))
     return 1;
 }
 
-var history = new List<ChatMessage>();
-foreach (var prompt in File.ReadAllText(promptsPath)
-    .Split("-----", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-{
-    history.Add(new ChatMessage(ChatRole.System, prompt));
-}
+var systemMessages = File.ReadAllText(promptsPath)
+    .Split("-----", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+    .Select(prompt => new ChatMessage(ChatRole.System, prompt));
+
+var session = new JarvisSession(chatClient, chatOptions, systemMessages);
+var microphone = new WindowsMicrophone();
+var speechToText = new WindowsSpeechToText();
+var textToSpeech = new WindowsSpeechSynthesizer();
+var speaker = new WindowsSpeaker();
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
-Console.WriteLine("Conversa iniciada. Uma linha vazia encerra.");
 
-while (true)
+if (args.Contains("--host"))
 {
-    Console.Write("Voce: ");
-    var input = Console.ReadLine();
-    if (string.IsNullOrWhiteSpace(input))
-        break;
-
-    history.Add(new ChatMessage(ChatRole.User, input));
-
-    Console.Write("Jarvis: ");
-    var updates = new List<ChatResponseUpdate>();
-
-    await foreach (var update in chatClient.GetStreamingResponseAsync(history, chatOptions))
-    {
-        updates.Add(update);
-
-        if (string.IsNullOrEmpty(update.Text))
-            continue;
-
-        foreach (var character in update.Text)
-        {
-            Console.Write(character);
-            await Task.Delay(TypingDelayMilliseconds);
-        }
-    }
-
-    history.AddMessages(updates);
-
-    Console.WriteLine();
-    Console.WriteLine();
+    var host = new JarvisHost(session, microphone, speechToText, textToSpeech, speaker);
+    await host.RunAsync();
+    return 0;
 }
 
+IInteractionChannel channel = args.Contains("--voice")
+    ? new VoiceChannel(session, microphone, speechToText, textToSpeech, speaker)
+    : new ConsoleChannel(session);
+
+await channel.RunAsync();
 return 0;

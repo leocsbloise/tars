@@ -16,6 +16,12 @@ public static class WireMessageType
     public const string SetOutputDevice = "SetOutputDevice";
     public const string VoicePause = "VoicePause";
     public const string VoiceResume = "VoiceResume";
+    public const string SetWakeEngine = "SetWakeEngine";
+    public const string EnrollmentStart = "EnrollmentStart";
+    public const string EnrollmentCancel = "EnrollmentCancel";
+    public const string EnrollmentCommit = "EnrollmentCommit";
+    public const string EnrollmentClear = "EnrollmentClear";
+    public const string EnrollmentProgress = "EnrollmentProgress";
 }
 
 public static class WireState
@@ -55,4 +61,11 @@ public sealed class WireMessage
     public string? SelectedInputId { get; set; }
 
     public string? SelectedOutputId { get; set; }
+
+    /// <summary>Motor de wake: "enrolled" | "onnx" | "whisper".</summary>
+    public string? WakeEngine { get; set; }
+
+    public string[]? AvailableWakeEngines { get; set; }
+
+    public bool? WakeEnrolled { get; set; }
 }

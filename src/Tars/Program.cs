@@ -1,5 +1,6 @@
 using System.ClientModel;
 using Tars;
+using Tars.Voice.Wake;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using OpenAI;
@@ -8,6 +9,8 @@ var configuration = new ConfigurationBuilder()
     .SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("appsettings.Local.json", optional: false)
     .Build();
+
+var configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.Local.json");
 
 var apiKey = configuration["Grok:ApiKey"];
 var endpoint = configuration["Grok:Endpoint"];
@@ -57,33 +60,41 @@ if (string.IsNullOrWhiteSpace(elevenKey))
     return 1;
 }
 
-var geminiKey = configuration["Gemini:ApiKey"];
-if (string.IsNullOrWhiteSpace(geminiKey))
-{
-    Console.Error.WriteLine("A configuracao do Gemini em appsettings.Local.json esta incompleta.");
-    return 1;
-}
-
 using var elevenLabs = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
 elevenLabs.DefaultRequestHeaders.Add("xi-api-key", elevenKey);
 
-using var geminiHttp = new HttpClient
-{
-    BaseAddress = new Uri("https://generativelanguage.googleapis.com/"),
-    Timeout = TimeSpan.FromMinutes(3)
-};
-
 var session = new TarsSession(chatClient, chatOptions, systemMessages);
 var microphone = new WindowsMicrophone();
-var speechToText = new GeminiSpeechToText(geminiHttp, geminiKey);
+ISpeechToTextClient speechToText = new ElevenSpeechToText(elevenLabs);
 var textToSpeech = await ElevenSpeechSynthesizer.CreateAsync(elevenLabs, configuration["ElevenLabs:VoiceId"]);
 var speaker = new WindowsSpeaker();
+
+IAudioEncoder wakeEncoder = new MfccAudioEncoder();
+var wakeTemplates = new WakeTemplateStore();
+var wakeEnrollment = new WakeEnrollmentService(wakeEncoder, wakeTemplates);
+var wakeFactory = new WakeWordDetectorFactory(wakeEncoder, wakeTemplates);
+
+var configuredEngine = WakeEngineKindParser.Parse(configuration["Wake:Engine"]);
+// Sem matrícula, não inicia em enrolled (evita idle infinito sem templates).
+var wakeEngine = configuredEngine == WakeEngineKind.Enrolled && !wakeTemplates.HasEnrollment
+    ? WakeEngineKind.Onnx
+    : configuredEngine;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 if (args.Contains("--host"))
 {
-    var host = new TarsHost(session, microphone, speechToText, textToSpeech, speaker);
+    var host = new TarsHost(
+        session,
+        microphone,
+        speechToText,
+        textToSpeech,
+        speaker,
+        wakeFactory,
+        wakeEnrollment,
+        wakeTemplates,
+        wakeEngine,
+        configPath);
     await host.RunAsync();
     return 0;
 }

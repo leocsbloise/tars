@@ -129,6 +129,84 @@
                                 HorizontalAlignment="Stretch"
                                 MaxWidth="999"
                                 SelectionChanged="OnOutputDeviceChanged" />
+                            <TextBlock
+                                Text="WAKE WORD"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Margin="0,8,0,0"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="Matricule sua voz dizendo Ei Tars"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
+                            <ComboBox
+                                x:Name="WakeEngineCombo"
+                                Style="{StaticResource GhostComboBox}"
+                                PlaceholderText="WAKE"
+                                HorizontalAlignment="Stretch"
+                                MaxWidth="999"
+                                SelectionChanged="OnWakeEngineChanged" />
+                            <Border
+                                x:Name="EnrollmentPanel"
+                                Padding="14,12"
+                                Background="#18FFFFFF"
+                                BorderBrush="{StaticResource GhostBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6">
+                                <StackPanel Spacing="10">
+                                    <TextBlock
+                                        x:Name="EnrollmentStatusText"
+                                        Text="Sem matricula"
+                                        FontFamily="{StaticResource InterMedium}"
+                                        FontSize="14"
+                                        Foreground="#EEF2F7" />
+                                    <TextBlock
+                                        x:Name="EnrollmentHintText"
+                                        Text="Toque em MATRICULAR e diga Ei Tars varias vezes."
+                                        FontFamily="{StaticResource Inter}"
+                                        FontSize="12"
+                                        Foreground="{StaticResource CaptionBrush}"
+                                        Opacity="0.85"
+                                        TextWrapping="Wrap" />
+                                    <ProgressBar
+                                        x:Name="EnrollmentProgressBar"
+                                        Minimum="0"
+                                        Maximum="8"
+                                        Value="0"
+                                        Height="6"
+                                        IsIndeterminate="False" />
+                                    <Grid Height="8">
+                                        <Border Background="#22FFFFFF" CornerRadius="4" />
+                                        <Border
+                                            x:Name="EnrollmentLevelFill"
+                                            HorizontalAlignment="Left"
+                                            Width="0"
+                                            Background="#AAD4E8"
+                                            CornerRadius="4" />
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                        <Button
+                                            x:Name="EnrollmentStartButton"
+                                            Content="MATRICULAR"
+                                            Style="{StaticResource GhostButton}"
+                                            Click="OnEnrollmentStart" />
+                                        <Button
+                                            x:Name="EnrollmentCommitButton"
+                                            Content="CONCLUIR"
+                                            Style="{StaticResource GhostButton}"
+                                            IsEnabled="False"
+                                            Click="OnEnrollmentCommit" />
+                                        <Button
+                                            x:Name="EnrollmentClearButton"
+                                            Content="APAGAR"
+                                            Style="{StaticResource GhostButton}"
+                                            Click="OnEnrollmentClear" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <Border Height="1" Background="#22FFFFFF" />

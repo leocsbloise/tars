@@ -40,6 +40,8 @@ public sealed partial class MainWindow : Window
     private bool _settingsOpen;
     private bool _mirrorPreview = true;
     private bool _visionBusy;
+    private bool _enrolling;
+    private bool _wakeEnrolled;
     private string? _captionOverride;
 
     public MainWindow()
@@ -176,6 +178,18 @@ public sealed partial class MainWindow : Window
         if (!_settingsOpen)
             return;
 
+        if (_enrolling)
+        {
+            _enrolling = false;
+            EnrollmentStartButton.IsEnabled = true;
+            EnrollmentCommitButton.IsEnabled = false;
+            EnrollmentProgressBar.Value = _wakeEnrolled ? EnrollmentProgressBar.Maximum : 0;
+            UpdateEnrollmentLevel(0);
+            EnrollmentStatusText.Text = _wakeEnrolled ? "Matricula ativa" : "Sem matricula";
+            EnrollmentHintText.Text = "Matricula cancelada ao fechar.";
+            await _client.SendAsync(new WireMessage { Type = WireMessageType.EnrollmentCancel });
+        }
+
         _settingsOpen = false;
         SettingsLayer.Visibility = Visibility.Collapsed;
         Caption.Visibility = Visibility.Visible;
@@ -210,6 +224,49 @@ public sealed partial class MainWindow : Window
             Type = WireMessageType.SetOutputDevice,
             DeviceId = option.Id
         });
+    }
+
+    private async void OnWakeEngineChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_suppressDeviceEvents || WakeEngineCombo.SelectedItem is not WakeEngineOption option)
+            return;
+
+        await _client.SendAsync(new WireMessage
+        {
+            Type = WireMessageType.SetWakeEngine,
+            WakeEngine = option.Id
+        });
+    }
+
+    private async void OnEnrollmentStart(object sender, RoutedEventArgs args)
+    {
+        _enrolling = true;
+        EnrollmentStartButton.IsEnabled = false;
+        EnrollmentCommitButton.IsEnabled = false;
+        EnrollmentProgressBar.Value = 0;
+        EnrollmentStatusText.Text = "Ouvindo… diga Ei Tars (0/8)";
+        EnrollmentHintText.Text = "Fale com clareza. A barra de baixo mostra o volume do microfone.";
+        UpdateEnrollmentLevel(0);
+        System.Diagnostics.Debug.WriteLine("App: EnrollmentStart enviado");
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.EnrollmentStart });
+    }
+
+    private async void OnEnrollmentCommit(object sender, RoutedEventArgs args)
+    {
+        EnrollmentHintText.Text = "Finalizando matricula…";
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.EnrollmentCommit });
+    }
+
+    private async void OnEnrollmentClear(object sender, RoutedEventArgs args)
+    {
+        _enrolling = false;
+        EnrollmentStartButton.IsEnabled = true;
+        EnrollmentCommitButton.IsEnabled = false;
+        EnrollmentProgressBar.Value = 0;
+        UpdateEnrollmentLevel(0);
+        EnrollmentStatusText.Text = "Sem matricula";
+        EnrollmentHintText.Text = "Toque em MATRICULAR e diga Ei Tars varias vezes.";
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.EnrollmentClear });
     }
 
     private async void OnCameraDeviceChanged(object sender, SelectionChangedEventArgs args)
@@ -357,7 +414,13 @@ public sealed partial class MainWindow : Window
 
     private void ApplyMessage(WireMessage message)
     {
-        if (_settingsOpen && message.Type is WireMessageType.State or WireMessageType.Level or WireMessageType.Error)
+        // Durante matricula, Level alimenta o medidor mesmo com settings abertas.
+        if (_settingsOpen
+            && !_enrolling
+            && message.Type is WireMessageType.State or WireMessageType.Level or WireMessageType.Error)
+            return;
+
+        if (_settingsOpen && _enrolling && message.Type is WireMessageType.State or WireMessageType.Error)
             return;
 
         switch (message.Type)
@@ -377,6 +440,8 @@ public sealed partial class MainWindow : Window
 
             case WireMessageType.Level:
                 SetLevel(message.Value ?? 0);
+                if (_enrolling)
+                    UpdateEnrollmentLevel(message.Value ?? 0);
                 break;
 
             case WireMessageType.Error:
@@ -386,6 +451,10 @@ public sealed partial class MainWindow : Window
 
             case WireMessageType.Devices:
                 ApplyDevices(message);
+                break;
+
+            case WireMessageType.EnrollmentProgress:
+                ApplyEnrollmentProgress(message);
                 break;
         }
     }
@@ -397,11 +466,79 @@ public sealed partial class MainWindow : Window
         {
             BindDevices(InputDeviceCombo, message.InputDevices, message.SelectedInputId);
             BindDevices(OutputDeviceCombo, message.OutputDevices, message.SelectedOutputId);
+            BindWakeEngines(message.AvailableWakeEngines, message.WakeEngine);
+            _wakeEnrolled = message.WakeEnrolled == true;
+            if (!_enrolling)
+            {
+                EnrollmentStatusText.Text = _wakeEnrolled ? "Matricula ativa" : "Sem matricula";
+                EnrollmentHintText.Text = _wakeEnrolled
+                    ? "Pode apagar e rematricular quando quiser."
+                    : "Toque em MATRICULAR e diga Ei Tars varias vezes.";
+                EnrollmentProgressBar.Value = _wakeEnrolled ? EnrollmentProgressBar.Maximum : 0;
+            }
+
+            EnrollmentClearButton.IsEnabled = _wakeEnrolled || _enrolling;
         }
         finally
         {
             _suppressDeviceEvents = false;
         }
+    }
+
+    private void ApplyEnrollmentProgress(WireMessage message)
+    {
+        var status = message.Text ?? "";
+        if (!string.IsNullOrWhiteSpace(message.Message))
+            status = $"{status} — {message.Message}";
+
+        EnrollmentStatusText.Text = status;
+        System.Diagnostics.Debug.WriteLine($"App: EnrollmentProgress value={message.Value} text={message.Text} msg={message.Message}");
+
+        if (string.Equals(message.Text, "Matricula concluida", StringComparison.OrdinalIgnoreCase))
+        {
+            _enrolling = false;
+            _wakeEnrolled = true;
+            EnrollmentStartButton.IsEnabled = true;
+            EnrollmentCommitButton.IsEnabled = false;
+            EnrollmentProgressBar.Value = EnrollmentProgressBar.Maximum;
+            EnrollmentHintText.Text = "Pronto. Feche as configs e diga Ei Tars para ativar.";
+            UpdateEnrollmentLevel(0);
+            return;
+        }
+
+        if (message.Value is < 0)
+        {
+            _enrolling = false;
+            EnrollmentStartButton.IsEnabled = true;
+            EnrollmentCommitButton.IsEnabled = false;
+            EnrollmentProgressBar.Value = _wakeEnrolled ? EnrollmentProgressBar.Maximum : 0;
+            EnrollmentStatusText.Text = string.IsNullOrWhiteSpace(message.Text)
+                ? (_wakeEnrolled ? "Matricula ativa" : "Sem matricula")
+                : message.Text;
+            EnrollmentHintText.Text = _wakeEnrolled
+                ? "Pode apagar e rematricular quando quiser."
+                : "Toque em MATRICULAR e diga Ei Tars varias vezes.";
+            UpdateEnrollmentLevel(0);
+            return;
+        }
+
+        var count = (int)(message.Value ?? 0);
+        EnrollmentProgressBar.Value = count;
+        EnrollmentCommitButton.IsEnabled = _enrolling && count >= 5;
+        EnrollmentStartButton.IsEnabled = !_enrolling;
+        EnrollmentHintText.Text = string.IsNullOrWhiteSpace(message.Message)
+            ? (count >= 5
+                ? "Amostra ok. Pode CONCLUIR ou continuar ate 8."
+                : "Ouvindo… diga Ei Tars com clareza.")
+            : message.Message!;
+    }
+
+    private void UpdateEnrollmentLevel(float level)
+    {
+        var width = EnrollmentPanel.ActualWidth;
+        if (width < 8)
+            width = 400;
+        EnrollmentLevelFill.Width = Math.Clamp(level, 0, 1) * Math.Max(0, width - 28);
     }
 
     private static void BindDevices(ComboBox combo, AudioDeviceInfo[]? devices, string? selectedId)
@@ -423,6 +560,27 @@ public sealed partial class MainWindow : Window
             options.FirstOrDefault(option => option.Id == selectedId)
             ?? options[0];
     }
+
+    private void BindWakeEngines(string[]? engines, string? selectedId)
+    {
+        var options = (engines is { Length: > 0 } ? engines : ["enrolled", "onnx", "whisper"])
+            .Select(id => new WakeEngineOption(id, WakeEngineLabel(id)))
+            .ToList();
+
+        WakeEngineCombo.ItemsSource = options;
+        WakeEngineCombo.DisplayMemberPath = nameof(WakeEngineOption.Name);
+        WakeEngineCombo.SelectedItem =
+            options.FirstOrDefault(option =>
+                string.Equals(option.Id, selectedId, StringComparison.OrdinalIgnoreCase))
+            ?? options[0];
+    }
+
+    private static string WakeEngineLabel(string id) =>
+        string.Equals(id, "whisper", StringComparison.OrdinalIgnoreCase)
+            ? "Whisper (local)"
+            : string.Equals(id, "onnx", StringComparison.OrdinalIgnoreCase)
+                ? "ONNX (local)"
+                : "Matriculado (Ei Tars)";
 
     private void ShowNotice(string? text)
     {
@@ -478,6 +636,11 @@ public sealed partial class MainWindow : Window
     }
 
     private sealed record DeviceOption(string Id, string Name)
+    {
+        public override string ToString() => Name;
+    }
+
+    private sealed record WakeEngineOption(string Id, string Name)
     {
         public override string ToString() => Name;
     }

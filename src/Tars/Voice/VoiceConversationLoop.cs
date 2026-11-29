@@ -14,6 +14,9 @@ internal sealed class VoiceConversationLoop
 
     public bool IsArmed => DateTime.UtcNow < _armedUntilUtc;
 
+    public TimeSpan RemainingArmed =>
+        IsArmed ? _armedUntilUtc - DateTime.UtcNow : TimeSpan.Zero;
+
     public void Arm() => _armedUntilUtc = DateTime.UtcNow + FollowUpWindow;
 
     public void Disarm() => _armedUntilUtc = DateTime.MinValue;

@@ -4,6 +4,7 @@ namespace Tars;
 
 internal static partial class WakeGate
 {
+    // Ordem: frases mais longas primeiro para strip correto.
     private static readonly string[] Phrases =
     [
         "hey tars",

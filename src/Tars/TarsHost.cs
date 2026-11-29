@@ -21,6 +21,7 @@ internal sealed class TarsHost
     private long _lastLevelAt;
     private int _generation;
     private int _manualTurn;
+    private int _voicePaused;
     private string? _inputDeviceId;
     private string? _outputDeviceId;
 
@@ -107,7 +108,7 @@ internal sealed class TarsHost
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            if (Volatile.Read(ref _manualTurn) != 0)
+            if (Volatile.Read(ref _manualTurn) != 0 || Volatile.Read(ref _voicePaused) != 0)
             {
                 await Task.Delay(40, cancellationToken);
                 continue;
@@ -191,6 +192,19 @@ internal sealed class TarsHost
                 _conversation.Disarm();
                 await SendAsync(State(WireState.Idle));
                 await SendAsync(new WireMessage { Type = WireMessageType.Done });
+                break;
+
+            case WireMessageType.VoicePause:
+                Interlocked.Exchange(ref _voicePaused, 1);
+                Interlocked.Exchange(ref _manualTurn, 0);
+                CancelTurn();
+                _conversation.Disarm();
+                await SendAsync(State(WireState.Idle));
+                break;
+
+            case WireMessageType.VoiceResume:
+                Interlocked.Exchange(ref _voicePaused, 0);
+                await SendAsync(State(WireState.Idle));
                 break;
 
             case WireMessageType.SetInputDevice:

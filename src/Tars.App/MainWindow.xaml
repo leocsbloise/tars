@@ -11,7 +11,40 @@
             ClearColor="#FF08090C"
             Draw="OnDraw" />
 
+        <Border
+            x:Name="CameraPanel"
+            Width="220"
+            Height="165"
+            Margin="24"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Top"
+            Background="#14000000"
+            BorderBrush="{StaticResource GhostBorderBrush}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Visibility="Collapsed">
+            <Grid>
+                <MediaPlayerElement
+                    x:Name="CameraPreview"
+                    AreTransportControlsEnabled="False"
+                    AutoPlay="False"
+                    Stretch="UniformToFill" />
+                <Canvas x:Name="HandOverlay" IsHitTestVisible="False" />
+            </Grid>
+        </Border>
+
+        <!-- Player oculto só para tracking de mão (pinça / hover) -->
+        <MediaPlayerElement
+            x:Name="TrackingPreview"
+            Width="1"
+            Height="1"
+            Opacity="0"
+            IsHitTestVisible="False"
+            AreTransportControlsEnabled="False"
+            AutoPlay="False" />
+
         <StackPanel
+            x:Name="MainChrome"
             VerticalAlignment="Bottom"
             HorizontalAlignment="Center"
             Spacing="20"
@@ -37,6 +70,20 @@
                     Style="{StaticResource GhostComboBox}"
                     PlaceholderText="SAIDA"
                     SelectionChanged="OnOutputDeviceChanged" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
+                <ComboBox
+                    x:Name="CameraDeviceCombo"
+                    Style="{StaticResource GhostComboBox}"
+                    PlaceholderText="CAMERA"
+                    MinWidth="180"
+                    SelectionChanged="OnCameraDeviceChanged" />
+                <Button
+                    x:Name="PreviewToggleButton"
+                    Content="PREVIEW"
+                    Style="{StaticResource GhostButton}"
+                    Click="OnTogglePreview" />
             </StackPanel>
 
             <StackPanel Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center">

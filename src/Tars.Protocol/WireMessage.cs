@@ -14,6 +14,8 @@ public static class WireMessageType
     public const string Devices = "Devices";
     public const string SetInputDevice = "SetInputDevice";
     public const string SetOutputDevice = "SetOutputDevice";
+    public const string VoicePause = "VoicePause";
+    public const string VoiceResume = "VoiceResume";
 }
 
 public static class WireState

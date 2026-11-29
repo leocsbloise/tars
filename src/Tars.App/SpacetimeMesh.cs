@@ -23,28 +23,71 @@ internal sealed class SpacetimeMesh
     private float _height;
     private float _centerX;
     private float _centerY;
+    private float _agentX;
+    private float _agentY;
     private float _coreRadius;
     private float _audio;
+    private float _hand;
+    private float _hoverX;
+    private float _hoverY;
+    private float _hoverStrength;
+    private float _panX;
+    private float _panY;
+    private float _targetPanX;
+    private float _targetPanY;
+    private float _spacing;
+    private float _gridWidth;
+    private float _gridHeight;
 
-    public void Draw(CanvasDrawingSession session, float width, float height, double time, ShellMode mode, float targetAudio)
+    public void SetPanTarget(float panX, float panY)
+    {
+        _targetPanX = panX;
+        _targetPanY = panY;
+    }
+
+    public void Draw(
+        CanvasDrawingSession session,
+        float width,
+        float height,
+        double time,
+        ShellMode mode,
+        float targetAudio,
+        float handPresence = 0f,
+        float handNormX = 0.5f,
+        float handNormY = 0.5f)
     {
         if (width < 2 || height < 2)
             return;
 
         Ensure(width, height);
 
+        _panX += (_targetPanX - _panX) * 0.22f;
+        _panY += (_targetPanY - _panY) * 0.22f;
+
+        var presence = Math.Clamp(handPresence, 0f, 1f);
+        _hand += (presence - _hand) * 0.22f;
+
+        var targetX = Math.Clamp(handNormX, 0f, 1f) * _width;
+        var targetY = Math.Clamp(handNormY, 0f, 1f) * _height;
+        var follow = presence > 0.05f ? 0.28f : 0.12f;
+        _hoverX += (targetX - _hoverX) * follow;
+        _hoverY += (targetY - _hoverY) * follow;
+        _hoverStrength += ((presence > 0.05f ? presence : 0f) - _hoverStrength) * 0.2f;
+
         var target = mode switch
         {
-            ShellMode.Idle => 0.04f,
-            ShellMode.Armed => 0.09f + (float)Math.Sin(time * 2.2) * 0.03f,
+            ShellMode.Idle => 0.04f + _hand * 0.08f,
+            ShellMode.Armed => 0.09f + (float)Math.Sin(time * 2.2) * 0.03f + _hand * 0.05f,
             ShellMode.Thinking => 0.16f + (float)Math.Sin(time * 1.6) * 0.06f,
-            _ => targetAudio
+            _ => Math.Max(targetAudio, _hand * 0.12f)
         };
         _audio += (target - _audio) * 0.18f;
 
         var geometry = mode is ShellMode.Thinking or ShellMode.Armed ? ShellMode.Listening : mode;
-        DrawMesh(session, time, geometry, _audio);
-        DrawCore(session, time, geometry, _audio);
+        var agentScreenX = _agentX + _panX;
+        var agentScreenY = _agentY + _panY;
+        DrawMesh(session, time, geometry, _audio, agentScreenX, agentScreenY);
+        DrawCore(session, time, geometry, _audio, agentScreenX, agentScreenY);
     }
 
     private void Ensure(float width, float height)
@@ -56,13 +99,19 @@ internal sealed class SpacetimeMesh
         _height = height;
         _centerX = width / 2f;
         _centerY = height / 2f - 24f;
+        // Posição mundial fixa do agente — o pan move a câmera, não a bola.
+        _agentX = _centerX;
+        _agentY = _centerY;
         _coreRadius = Math.Max(92f, Math.Min(width, height) * 0.21f);
 
-        var spacing = width < 640 ? 36f : 44f;
-        _columns = (int)Math.Ceiling(width / spacing) + 2;
-        _rows = (int)Math.Ceiling(height / spacing) + 2;
-        var offsetX = (width - (_columns - 1) * spacing) / 2f;
-        var offsetY = (height - (_rows - 1) * spacing) / 2f;
+        _spacing = width < 640 ? 36f : 44f;
+        // Malha maior que a tela para wrap infinito sem buracos.
+        _columns = (int)Math.Ceiling(width / _spacing) + 6;
+        _rows = (int)Math.Ceiling(height / _spacing) + 6;
+        _gridWidth = _columns * _spacing;
+        _gridHeight = _rows * _spacing;
+        var offsetX = (width - (_columns - 1) * _spacing) / 2f;
+        var offsetY = (height - (_rows - 1) * _spacing) / 2f;
         var warpScale = _coreRadius * 1.55f;
 
         _mesh = new MeshPoint[_columns * _rows];
@@ -70,10 +119,10 @@ internal sealed class SpacetimeMesh
         {
             for (var column = 0; column < _columns; column++)
             {
-                var baseX = offsetX + column * spacing;
-                var baseY = offsetY + row * spacing;
-                var dx = _centerX - baseX;
-                var dy = _centerY - baseY;
+                var baseX = offsetX + column * _spacing;
+                var baseY = offsetY + row * _spacing;
+                var dx = _agentX - baseX;
+                var dy = _agentY - baseY;
                 var dist = MathF.Sqrt(dx * dx + dy * dy);
                 var warp = MathF.Exp(-(dist * dist) / (2f * warpScale * warpScale));
                 var pull = warp * 16f;
@@ -102,8 +151,8 @@ internal sealed class SpacetimeMesh
             {
                 Boundary = true,
                 Theta = theta,
-                X = _centerX + MathF.Cos(theta) * _coreRadius,
-                Y = _centerY + MathF.Sin(theta) * _coreRadius,
+                X = _agentX + MathF.Cos(theta) * _coreRadius,
+                Y = _agentY + MathF.Sin(theta) * _coreRadius,
                 Size = 1.35f,
                 Alpha = 0.72f
             };
@@ -124,8 +173,8 @@ internal sealed class SpacetimeMesh
                     Ring = ring,
                     Theta = theta,
                     HomeRelX = homeX,
-                    X = _centerX + homeX * _coreRadius,
-                    Y = _centerY + homeY * _coreRadius,
+                    X = _agentX + homeX * _coreRadius,
+                    Y = _agentY + homeY * _coreRadius,
                     Size = 1.4f,
                     Alpha = 0.65f
                 };
@@ -133,16 +182,29 @@ internal sealed class SpacetimeMesh
         }
     }
 
-    private void DrawMesh(CanvasDrawingSession session, double time, ShellMode mode, float audio)
+    private void DrawMesh(
+        CanvasDrawingSession session,
+        double time,
+        ShellMode mode,
+        float audio,
+        float agentScreenX,
+        float agentScreenY)
     {
         var radius = _coreRadius;
         var reach = Math.Max(_width, _height) * 0.52f;
+        var hoverRadius = Math.Max(88f, Math.Min(_width, _height) * 0.16f);
+        var hoverDepth = 14f + _hoverStrength * 10f;
+        var rub = (float)(0.55 + 0.45 * Math.Sin(time * 7.5));
+        var agentVisible = agentScreenX > -radius * 1.2f
+            && agentScreenX < _width + radius * 1.2f
+            && agentScreenY > -radius * 1.2f
+            && agentScreenY < _height + radius * 1.2f;
 
         for (var i = 0; i < _mesh.Length; i++)
         {
             ref var point = ref _mesh[i];
-            var dx = point.HomeX - _centerX;
-            var dy = point.HomeY - _centerY;
+            var dx = point.HomeX - _agentX;
+            var dy = point.HomeY - _agentY;
             var dist = MathF.Sqrt(dx * dx + dy * dy);
             if (dist < 0.001f)
                 dist = 1f;
@@ -155,8 +217,34 @@ internal sealed class SpacetimeMesh
             };
             var attenuation = MathF.Exp(-dist / reach);
             var wave = MathF.Sin(dist * 0.02f - (float)time * 1.8f) * ripple * attenuation;
-            point.X = point.HomeX + dx / dist * wave;
-            point.Y = point.HomeY + dy / dist * wave;
+            // Pan infinito: desloca e envolve no período da grade.
+            var x = Wrap(point.HomeX + _panX + dx / dist * wave, -_spacing * 2f, _width + _spacing * 2f, _gridWidth);
+            var y = Wrap(point.HomeY + _panY + dy / dist * wave, -_spacing * 2f, _height + _spacing * 2f, _gridHeight);
+
+            // Hover: afunda a malha sob a mão e espalha levemente (como pressionar tecido).
+            if (_hoverStrength > 0.02f)
+            {
+                var hx = x - _hoverX;
+                var hy = y - _hoverY;
+                var hdist = MathF.Sqrt(hx * hx + hy * hy);
+                var falloff = MathF.Exp(-(hdist * hdist) / (2f * hoverRadius * hoverRadius));
+                var influence = falloff * _hoverStrength;
+                if (influence > 0.002f && hdist > 0.001f)
+                {
+                    var push = influence * hoverDepth;
+                    x += hx / hdist * push;
+                    y += hy / hdist * push + influence * 6f;
+                }
+
+                point.Hover = influence;
+            }
+            else
+            {
+                point.Hover = 0f;
+            }
+
+            point.X = x;
+            point.Y = y;
         }
 
         for (var row = 0; row < _rows; row++)
@@ -165,25 +253,38 @@ internal sealed class SpacetimeMesh
             {
                 var index = row * _columns + column;
                 ref var point = ref _mesh[index];
-                if (point.Dist < radius * 0.94f)
+                var screenDist = Distance(point.X, point.Y, agentScreenX, agentScreenY);
+                // Longe do agente: malha contínua. Perto e visível: buraco da bola.
+                if (agentVisible && screenDist < radius * 0.94f)
                     continue;
 
-                var proximity = Math.Max(0, 1 - Math.Abs(point.Dist - radius) / 210f);
-                var alpha = (byte)((0.04f + proximity * 0.065f) * 255f);
-                var color = Color.FromArgb(alpha, 220, 228, 238);
+                var proximity = agentVisible
+                    ? Math.Max(0, 1 - Math.Abs(screenDist - radius) / 210f)
+                    : 0.35f;
+                var hover = point.Hover;
+                var baseAlpha = 0.04f + proximity * 0.065f + hover * (0.12f + rub * 0.08f);
+                var whiten = hover * (0.35f + rub * 0.25f);
+                var r = (byte)Math.Clamp(220 + whiten * 35f, 0, 255);
+                var g = (byte)Math.Clamp(228 + whiten * 27f, 0, 255);
+                var b = (byte)Math.Clamp(238 + whiten * 17f, 0, 255);
+                var alpha = (byte)(Math.Clamp(baseAlpha, 0f, 0.55f) * 255f);
+                var color = Color.FromArgb(alpha, r, g, b);
+                var stroke = 0.55f + hover * 0.85f;
 
                 if (column < _columns - 1)
                 {
                     ref var right = ref _mesh[index + 1];
-                    if (right.Dist >= radius * 0.94f)
-                        session.DrawLine(point.X, point.Y, right.X, right.Y, color, 0.55f);
+                    var rightDist = Distance(right.X, right.Y, agentScreenX, agentScreenY);
+                    if ((!agentVisible || rightDist >= radius * 0.94f) && IsNear(point, right))
+                        session.DrawLine(point.X, point.Y, right.X, right.Y, color, stroke);
                 }
 
                 if (row < _rows - 1)
                 {
                     ref var down = ref _mesh[index + _columns];
-                    if (down.Dist >= radius * 0.94f)
-                        session.DrawLine(point.X, point.Y, down.X, down.Y, color, 0.55f);
+                    var downDist = Distance(down.X, down.Y, agentScreenX, agentScreenY);
+                    if ((!agentVisible || downDist >= radius * 0.94f) && IsNear(point, down))
+                        session.DrawLine(point.X, point.Y, down.X, down.Y, color, stroke);
                 }
             }
         }
@@ -191,18 +292,45 @@ internal sealed class SpacetimeMesh
         for (var i = 0; i < _mesh.Length; i++)
         {
             ref var point = ref _mesh[i];
-            if (point.Dist < radius * 0.95f)
+            var screenDist = Distance(point.X, point.Y, agentScreenX, agentScreenY);
+            if (agentVisible && screenDist < radius * 0.95f)
                 continue;
 
-            var proximity = Math.Max(0, 1 - Math.Abs(point.Dist - radius) / 190f);
-            var alpha = (byte)((0.14f + proximity * 0.24f) * 255f);
-            session.FillCircle(point.X, point.Y, 0.95f, Color.FromArgb(alpha, 226, 232, 240));
+            var proximity = agentVisible
+                ? Math.Max(0, 1 - Math.Abs(screenDist - radius) / 190f)
+                : 0.4f;
+            var hover = point.Hover;
+            var alpha = (byte)(Math.Clamp(0.14f + proximity * 0.24f + hover * 0.45f, 0f, 0.95f) * 255f);
+            var size = 0.95f + hover * 1.35f;
+            var whiten = hover * 0.5f;
+            session.FillCircle(
+                point.X,
+                point.Y,
+                size,
+                Color.FromArgb(
+                    alpha,
+                    (byte)Math.Clamp(226 + whiten * 29f, 0, 255),
+                    (byte)Math.Clamp(232 + whiten * 23f, 0, 255),
+                    (byte)Math.Clamp(240 + whiten * 15f, 0, 255)));
         }
     }
 
-    private void DrawCore(CanvasDrawingSession session, double time, ShellMode mode, float audio)
+    private void DrawCore(
+        CanvasDrawingSession session,
+        double time,
+        ShellMode mode,
+        float audio,
+        float agentScreenX,
+        float agentScreenY)
     {
         var radius = _coreRadius;
+        // Agente fora da tela: não desenha a bola (só malha).
+        if (agentScreenX < -radius * 1.4f
+            || agentScreenX > _width + radius * 1.4f
+            || agentScreenY < -radius * 1.4f
+            || agentScreenY > _height + radius * 1.4f)
+            return;
+
         var lerp = mode == ShellMode.Idle ? 0.12f : 0.25f;
         var t = (float)time;
 
@@ -222,8 +350,8 @@ internal sealed class SpacetimeMesh
                     ShellMode.Speaking => MathF.Sin(point.Theta * 6f + t * 9f) * MathF.Cos(point.Theta * 3f - t * 5f) * (2f + audio * 8.5f),
                     _ => MathF.Sin(t * 1.6f + point.Theta * 2f) * 1.4f
                 };
-                targetX = _centerX + MathF.Cos(point.Theta) * (radius + offset);
-                targetY = _centerY + MathF.Sin(point.Theta) * (radius + offset);
+                targetX = agentScreenX + MathF.Cos(point.Theta) * (radius + offset);
+                targetY = agentScreenY + MathF.Sin(point.Theta) * (radius + offset);
                 targetSize = mode switch
                 {
                     ShellMode.Listening => 1.45f,
@@ -281,8 +409,25 @@ internal sealed class SpacetimeMesh
                 }
 
                 var clamped = Math.Clamp(yPos, -maxHalf * clamp, maxHalf * clamp);
-                targetX = _centerX + normX * (radius * scale);
-                targetY = _centerY + clamped * (radius * scale);
+                targetX = agentScreenX + normX * (radius * scale);
+                targetY = agentScreenY + clamped * (radius * scale);
+            }
+
+            // Hover só afeta partículas do agente; o centro mundial permanece fixo.
+            if (_hoverStrength > 0.02f)
+            {
+                var hx = targetX - _hoverX;
+                var hy = targetY - _hoverY;
+                var hdist = MathF.Sqrt(hx * hx + hy * hy);
+                var hoverRadius = Math.Max(72f, Math.Min(_width, _height) * 0.13f);
+                var influence = MathF.Exp(-(hdist * hdist) / (2f * hoverRadius * hoverRadius)) * _hoverStrength;
+                if (influence > 0.01f && hdist > 0.001f)
+                {
+                    targetX += hx / hdist * influence * 4f;
+                    targetY += hy / hdist * influence * 4f + influence * 2f;
+                    targetSize += influence * 0.45f;
+                    targetAlpha = Math.Clamp(targetAlpha + influence * 0.28f, 0f, 1f);
+                }
             }
 
             point.X += (targetX - point.X) * lerp;
@@ -295,6 +440,34 @@ internal sealed class SpacetimeMesh
         }
     }
 
+    private bool IsNear(in MeshPoint a, in MeshPoint b)
+    {
+        var dx = a.X - b.X;
+        var dy = a.Y - b.Y;
+        var limit = _spacing * 2.4f;
+        return dx * dx + dy * dy <= limit * limit;
+    }
+
+    private static float Distance(float x0, float y0, float x1, float y1)
+    {
+        var dx = x0 - x1;
+        var dy = y0 - y1;
+        return MathF.Sqrt(dx * dx + dy * dy);
+    }
+
+    private static float Wrap(float value, float min, float max, float period)
+    {
+        if (period <= 1f)
+            return value;
+
+        var wrapped = value - period * MathF.Floor((value - min) / period);
+        while (wrapped < min)
+            wrapped += period;
+        while (wrapped > max)
+            wrapped -= period;
+        return wrapped;
+    }
+
     private struct MeshPoint
     {
         public float HomeX;
@@ -302,6 +475,7 @@ internal sealed class SpacetimeMesh
         public float X;
         public float Y;
         public float Dist;
+        public float Hover;
     }
 
     private struct CorePoint

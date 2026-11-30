@@ -19,9 +19,10 @@ public sealed partial class MainWindow : Window
     private readonly TarsPipeClient _client = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherTimer _errorTimer = new() { Interval = TimeSpan.FromSeconds(4) };
-    private readonly DispatcherTimer _visionTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private readonly DispatcherTimer _visionTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private readonly CameraSession _camera = new();
     private readonly HandOverlayVisual _normalHand = new();
+    private readonly HandFeatureSmoother _handSmoother = new();
     private readonly AtmospherePlayer _atmosphere = new();
     private AtmosphereSettings _atmosphereSettings = AtmosphereSettingsStore.Load();
     private bool _suppressAtmosphereToggle;
@@ -47,7 +48,7 @@ public sealed partial class MainWindow : Window
     private bool _previewVisible;
     private bool _settingsOpen;
     private bool _mirrorPreview = true;
-    private bool _visionBusy;
+    private int _visionBusy;
     private bool _enrolling;
     private bool _wakeEnrolled;
     private bool _shellReady;
@@ -546,41 +547,77 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnVisionTick(object? sender, object args)
+    private void OnVisionTick(object? sender, object args)
     {
-        if (_settingsOpen || _visionBusy || !_camera.IsRunning || _landmarker is null)
+        if (_settingsOpen || !_camera.IsRunning || _landmarker is null)
             return;
 
-        _visionBusy = true;
-        try
+        if (Interlocked.CompareExchange(ref _visionBusy, 1, 0) != 0)
+            return;
+
+        var frame = _camera.ConsumeLatestFrame();
+        if (frame is null)
         {
-            using var frame = _camera.ConsumeLatestFrame();
-            if (frame is null)
+            Interlocked.Exchange(ref _visionBusy, 0);
+            return;
+        }
+
+        var landmarker = _landmarker;
+        var mirror = _mirrorPreview;
+        _ = Task.Run(() =>
+        {
+            HandFeatures raw;
+            try
+            {
+                using (frame)
+                    raw = landmarker.Detect(frame, mirror);
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _visionBusy, 0);
                 return;
-
-            var features = _landmarker.Detect(frame, _mirrorPreview);
-
-            if (_previewVisible)
-            {
-                _normalHand.Update(
-                    features,
-                    CameraPanel.ActualWidth,
-                    CameraPanel.ActualHeight,
-                    uniformLetterbox: false,
-                    locked: features.Present);
-            }
-            else
-            {
-                _normalHand.Hide();
             }
 
-            PublishHandHover(features);
-            ApplyPinchPan(features);
-        }
-        finally
+            var queued = DispatcherQueue.TryEnqueue(() =>
+            {
+                try
+                {
+                    ApplyVisionFeatures(raw);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _visionBusy, 0);
+                }
+            });
+
+            if (!queued)
+                Interlocked.Exchange(ref _visionBusy, 0);
+        });
+    }
+
+    private void ApplyVisionFeatures(HandFeatures raw)
+    {
+        if (_settingsOpen)
+            return;
+
+        var features = _handSmoother.Update(raw);
+
+        if (_previewVisible)
         {
-            _visionBusy = false;
+            _normalHand.Update(
+                features,
+                CameraPanel.ActualWidth,
+                CameraPanel.ActualHeight,
+                uniformLetterbox: false,
+                locked: features.Present);
         }
+        else
+        {
+            _normalHand.Hide();
+        }
+
+        PublishHandHover(features);
+        ApplyPinchPan(features);
     }
 
     private void PublishHandHover(HandFeatures features)
@@ -629,6 +666,7 @@ public sealed partial class MainWindow : Window
 
     private void ClearHandHover()
     {
+        _handSmoother.Reset();
         Volatile.Write(ref _handPresenceBits, BitConverter.SingleToInt32Bits(0));
         _pinching = false;
         _mesh.SetPanTarget(_meshPanX, _meshPanY);

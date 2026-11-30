@@ -29,6 +29,28 @@ internal sealed class HandLandmarker : IDisposable
         if (!File.Exists(palmPath) || !File.Exists(handPath))
             throw new FileNotFoundException("Modelos MediaPipe ausentes em Assets/Models.");
 
+        // DirectML (GPU); captura da câmera permanece na resolução nativa.
+        _palm = CreateSession(palmPath);
+        _hand = CreateSession(handPath);
+        _anchors = BuildAnchors();
+    }
+
+    private static InferenceSession CreateSession(string modelPath)
+    {
+        try
+        {
+            var dml = CreateSessionOptions(preferDirectMl: true);
+            return new InferenceSession(modelPath, dml);
+        }
+        catch
+        {
+            // Sem DirectML (driver/GPU): CPU.
+            return new InferenceSession(modelPath, CreateSessionOptions(preferDirectMl: false));
+        }
+    }
+
+    private static SessionOptions CreateSessionOptions(bool preferDirectMl)
+    {
         var options = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
@@ -36,9 +58,10 @@ internal sealed class HandLandmarker : IDisposable
             IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4)
         };
 
-        _palm = new InferenceSession(palmPath, options);
-        _hand = new InferenceSession(handPath, options);
-        _anchors = BuildAnchors();
+        if (preferDirectMl)
+            options.AppendExecutionProvider_DML(0);
+
+        return options;
     }
 
     public static string ResolveModelsDirectory()

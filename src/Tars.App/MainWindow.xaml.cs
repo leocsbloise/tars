@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
     private bool _previewVisible;
     private bool _settingsOpen;
     private bool _mirrorPreview = true;
+    private bool _exitConfirmOpen;
     private int _visionBusy;
     private bool _enrolling;
     private bool _wakeEnrolled;
@@ -265,13 +266,17 @@ public sealed partial class MainWindow : Window
 
     private void RegisterGlobalAccelerators()
     {
-        // Reforça F11 no root (além do XAML) para funcionar com foco na malha.
+        // Reforça F11/Esc no root (além do XAML) para funcionar com foco na malha.
         if (Content is not UIElement root)
             return;
 
         var f11 = new KeyboardAccelerator { Key = VirtualKey.F11 };
         f11.Invoked += OnF11Accelerator;
         root.KeyboardAccelerators.Add(f11);
+
+        var esc = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        esc.Invoked += OnEscapeAccelerator;
+        root.KeyboardAccelerators.Add(esc);
     }
 
     private void EnterFullScreen()
@@ -309,9 +314,47 @@ public sealed partial class MainWindow : Window
         args.Handled = true;
     }
 
-    private void OnExitApp(object sender, RoutedEventArgs args)
+    private void OnEscapeAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        Close();
+        args.Handled = true;
+        _ = ConfirmAndExitAsync();
+    }
+
+    private void OnExitApp(object sender, RoutedEventArgs args) =>
+        _ = ConfirmAndExitAsync();
+
+    private async Task ConfirmAndExitAsync()
+    {
+        if (_exitConfirmOpen)
+            return;
+
+        if (Content is not UIElement root || root.XamlRoot is null)
+        {
+            Close();
+            return;
+        }
+
+        _exitConfirmOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = root.XamlRoot,
+                Title = "Encerrar o Tars?",
+                Content = "Tem certeza de que deseja fechar o aplicativo?",
+                PrimaryButtonText = "Sim",
+                CloseButtonText = "Não",
+                DefaultButton = ContentDialogButton.Close
+            };
+
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Primary)
+                Close();
+        }
+        finally
+        {
+            _exitConfirmOpen = false;
+        }
     }
 
     private async Task InitializeVisionAsync()

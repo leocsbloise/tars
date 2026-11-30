@@ -1,5 +1,8 @@
 using System.ClientModel;
 using Tars;
+using Tars.Browser;
+using Tars.Mesh;
+using Tars.Protocol;
 using Tars.Voice.Wake;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -37,13 +40,30 @@ using IChatClient chatClient = new OpenAI.Chat.ChatClient(
     .UseFunctionInvocation(configure: client => client.IncludeDetailedErrors = true)
     .Build();
 
+var browserBridge = new BrowserPipeBridge();
+BrowserTools.Attach(browserBridge);
+var meshBridge = new MeshPipeBridge();
+MeshTools.Attach(meshBridge);
+
 var chatOptions = new ChatOptions
 {
     Tools =
     [
         AIFunctionFactory.Create(DeviceLocation.GetCurrentAsync, name: "get_current_location"),
         AIFunctionFactory.Create(ReverseGeocoding.ResolveAsync, name: "resolve_place_from_coordinates"),
-        AIFunctionFactory.Create(Weather.GetCurrentAsync, name: "get_current_weather")
+        AIFunctionFactory.Create(Weather.GetCurrentAsync, name: "get_current_weather"),
+        AIFunctionFactory.Create(BrowserTools.ShowAsync, name: "browser_show"),
+        AIFunctionFactory.Create(BrowserTools.HideAsync, name: "browser_hide"),
+        AIFunctionFactory.Create(BrowserTools.GotoAsync, name: "browser_goto"),
+        AIFunctionFactory.Create(BrowserTools.SnapshotAsync, name: "browser_snapshot"),
+        AIFunctionFactory.Create(BrowserTools.ClickAsync, name: "browser_click"),
+        AIFunctionFactory.Create(BrowserTools.FillAsync, name: "browser_fill"),
+        AIFunctionFactory.Create(BrowserTools.GetTextAsync, name: "browser_get_text"),
+        AIFunctionFactory.Create(BrowserTools.ResizeAsync, name: "browser_resize"),
+        AIFunctionFactory.Create(BrowserTools.ScrollAsync, name: "browser_scroll"),
+        AIFunctionFactory.Create(BrowserTools.PressKeyAsync, name: "browser_press_key"),
+        AIFunctionFactory.Create(MeshTools.ListEntitiesAsync, name: "mesh_list_entities"),
+        AIFunctionFactory.Create(MeshTools.CenterEntityAsync, name: "mesh_center_entity")
     ]
 };
 
@@ -93,6 +113,41 @@ var wakeEngine = configuredEngine == WakeEngineKind.Enrolled && !wakeTemplates.H
 
 if (args.Contains("--host"))
 {
+    if (args.Contains("--smoke-browser"))
+    {
+        BrowserSettingsStore.Save(new BrowserSettings { Enabled = true });
+        Console.WriteLine("SMOKE browser: BROWSER ligado. Aguarde o app conectar e o goto em example.com.");
+        _ = Task.Run(async () =>
+        {
+            for (var attempt = 0; attempt < 90; attempt++)
+            {
+                await Task.Delay(1000);
+                var gotoResult = await browserBridge.ExecuteAsync(
+                    WireBrowserAction.Goto,
+                    text: "https://example.com");
+                if (gotoResult.Contains("indisponivel", StringComparison.OrdinalIgnoreCase)
+                    || gotoResult.Contains("desligado", StringComparison.OrdinalIgnoreCase)
+                    || gotoResult.Contains("desconect", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                Console.WriteLine($"SMOKE browser_goto: {gotoResult}");
+                var snapshot = await browserBridge.ExecuteAsync(WireBrowserAction.Snapshot);
+                var preview = snapshot.Length > 240 ? snapshot[..240] + "..." : snapshot;
+                Console.WriteLine($"SMOKE browser_snapshot: {preview}");
+                var ok = gotoResult.Contains("Navegou", StringComparison.OrdinalIgnoreCase)
+                    || snapshot.Contains("example", StringComparison.OrdinalIgnoreCase);
+                Console.WriteLine(ok ? "SMOKE browser: OK" : "SMOKE browser: FAIL");
+                Environment.Exit(ok ? 0 : 1);
+                return;
+            }
+
+            Console.WriteLine("SMOKE browser: FAIL timeout aguardando app/WebView2");
+            Environment.Exit(2);
+        });
+    }
+
     var host = new TarsHost(
         session,
         microphone,
@@ -103,6 +158,8 @@ if (args.Contains("--host"))
         wakeEnrollment,
         wakeTemplates,
         userProfiles,
+        browserBridge,
+        meshBridge,
         wakeEngine,
         configPath);
     await host.RunAsync();

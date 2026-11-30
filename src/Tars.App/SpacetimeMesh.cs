@@ -53,6 +53,20 @@ internal sealed class SpacetimeMesh
     private float _gridWidth;
     private float _gridHeight;
 
+    // Entidade browser no mundo da malha (independente da bola).
+    private int _browserEntityVisible;
+    private bool _browserWorldPlaced;
+    private bool _browserSizeCustom;
+    private float _browserWorldX;
+    private float _browserWorldY;
+    private float _browserSizeW;
+    private float _browserSizeH;
+
+    // Mapa nomeado de entidades (voz / mesh_center_entity).
+    private readonly Dictionary<string, MeshEntityEntry> _entities = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly string[] AgentAliases = ["agent", "agente", "bola", "tars", "core"];
+    private static readonly string[] BrowserAliases = ["browser", "navegador", "portal", "webview"];
+
     private WelcomeIntroPhase _intro = WelcomeIntroPhase.None;
     private double _introStartedAt = -1;
     private double _phaseStartedAt;
@@ -73,6 +87,311 @@ internal sealed class SpacetimeMesh
     {
         _targetPanX = panX;
         _targetPanY = panY;
+    }
+
+    /// <summary>Coloca o ponto mundial no centro da viewport (ajusta o pan da câmera).</summary>
+    public void CenterOnWorld(float worldX, float worldY)
+    {
+        if (_width < 1f || _height < 1f)
+            return;
+
+        SetPanTarget(_centerX - worldX, _centerY - worldY);
+    }
+
+    /// <summary>
+    /// Resolve id/alias (ex.: browser, navegador, agent, bola) e centra no viewport.
+    /// Devolve o pan target para o MainWindow espelhar o estado do gesto.
+    /// </summary>
+    public bool TryCenterOnEntity(string query, out float panX, out float panY, out string message)
+    {
+        panX = 0f;
+        panY = 0f;
+        if (_width < 1f || _height < 1f)
+        {
+            message = "Mesh ainda nao inicializado.";
+            return false;
+        }
+
+        if (!TryResolveEntity(query, out var entry))
+        {
+            message = $"Entidade '{query}' nao encontrada. Visiveis: {FormatVisibleIds()}.";
+            return false;
+        }
+
+        if (!entry.Visible)
+        {
+            message = $"Entidade '{entry.Id}' nao esta visivel no mesh.";
+            return false;
+        }
+
+        panX = _centerX - entry.WorldX;
+        panY = _centerY - entry.WorldY;
+        SetPanTarget(panX, panY);
+        message = $"Centralizado: {entry.Id}.";
+        return true;
+    }
+
+    public string ListEntities()
+    {
+        SyncEntityRegistry();
+        if (_entities.Count == 0)
+            return "Nenhuma entidade registrada.";
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("Entidades do mesh:");
+        foreach (var e in _entities.Values.OrderBy(e => e.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            var aliases = e.Aliases.Length == 0 ? "-" : string.Join(", ", e.Aliases);
+            sb.AppendLine($"- {e.Id} | visivel={e.Visible} | aliases=[{aliases}] | world=({e.WorldX:0},{e.WorldY:0})");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    public bool IsBrowserEntityVisible => Volatile.Read(ref _browserEntityVisible) != 0;
+
+    /// <summary>Mostra o browser como entidade em espaço livre (world-space).</summary>
+    public void ShowBrowserEntity()
+    {
+        EnsureBrowserSize();
+        if (!_browserWorldPlaced && _width > 1f)
+            PlaceBrowserInFreeSpace();
+        else if (_browserWorldPlaced)
+            EnsureBrowserClearOfAgent();
+        Interlocked.Exchange(ref _browserEntityVisible, 1);
+        UpsertBrowserEntity(visible: true);
+    }
+
+    public void HideBrowserEntity()
+    {
+        Interlocked.Exchange(ref _browserEntityVisible, 0);
+        _browserWorldPlaced = false;
+        UpsertBrowserEntity(visible: false);
+    }
+
+    /// <summary>Redimensiona o portal e empurra para espaço livre se colidir com a bola.</summary>
+    public (float Width, float Height) SetBrowserSize(float width, float height)
+    {
+        if (_width < 1f || _height < 1f)
+            EnsureBrowserSize();
+
+        var maxW = Math.Max(200f, _width * 0.92f);
+        var maxH = Math.Max(160f, _height * 0.92f);
+        _browserSizeW = Math.Clamp(width, 200f, maxW);
+        _browserSizeH = Math.Clamp(height, 160f, maxH);
+        _browserSizeCustom = true;
+
+        if (!_browserWorldPlaced && _width > 1f)
+            PlaceBrowserInFreeSpace();
+        else
+            EnsureBrowserClearOfAgent();
+
+        Interlocked.Exchange(ref _browserEntityVisible, 1);
+        UpsertBrowserEntity(visible: true);
+        return (_browserSizeW, _browserSizeH);
+    }
+
+    /// <summary>Retângulo do browser na tela (após pan). Top-left + tamanho.</summary>
+    public bool TryGetBrowserScreen(out float left, out float top, out float width, out float height)
+    {
+        left = top = width = height = 0f;
+        if (!IsBrowserEntityVisible || _width < 1f)
+            return false;
+
+        EnsureBrowserSize();
+        if (_browserSizeW < 8f)
+            return false;
+
+        width = _browserSizeW;
+        height = _browserSizeH;
+        left = _browserWorldX + _panX - width * 0.5f;
+        top = _browserWorldY + _panY - height * 0.5f;
+        return true;
+    }
+
+    public bool TryGetAgentScreen(out float screenX, out float screenY, out float radius, out float viewW, out float viewH)
+    {
+        viewW = _width;
+        viewH = _height;
+        radius = _coreRadius;
+        screenX = _agentX + _panX;
+        screenY = _agentY + _panY;
+        return _width > 1f && _height > 1f && _coreRadius > 1f;
+    }
+
+    private void EnsureBrowserSize()
+    {
+        if (_coreRadius < 1f || _width < 1f)
+            return;
+
+        if (_browserSizeCustom)
+        {
+            var maxW = Math.Max(200f, _width * 0.92f);
+            var maxH = Math.Max(160f, _height * 0.92f);
+            _browserSizeW = Math.Clamp(_browserSizeW, 200f, maxW);
+            _browserSizeH = Math.Clamp(_browserSizeH, 160f, maxH);
+            return;
+        }
+
+        var maxSide = Math.Min(_width, _height) * 0.42f;
+        var side = Math.Clamp(_coreRadius * 3.2f, 240f, maxSide);
+        _browserSizeW = side * 1.15f;
+        _browserSizeH = side * 0.9f;
+    }
+
+    private void PlaceBrowserBesideAgent() => PlaceBrowserInFreeSpace();
+
+    /// <summary>Se o portal invade a bola, reposiciona em celula livre (malha infinita).</summary>
+    private void EnsureBrowserClearOfAgent()
+    {
+        EnsureBrowserSize();
+        if (_browserSizeW < 8f || _coreRadius < 1f)
+            return;
+
+        if (!BrowserOverlapsAgent(_browserWorldX, _browserWorldY, _browserSizeW, _browserSizeH))
+            return;
+
+        PlaceBrowserInFreeSpace();
+    }
+
+    private void PlaceBrowserInFreeSpace()
+    {
+        EnsureBrowserSize();
+        var hw = _browserSizeW * 0.5f;
+        var hh = _browserSizeH * 0.5f;
+        var agentR = Math.Max(8f, _coreRadius);
+        var gap = Math.Max(36f, agentR * 0.4f);
+
+        // Preferência: direita → baixo → esquerda → cima → diagonais; depois anéis mais longe.
+        ReadOnlySpan<(float Dx, float Dy)> dirs =
+        [
+            (1f, 0f), (0f, 1f), (-1f, 0f), (0f, -1f),
+            (1f, 1f), (1f, -1f), (-1f, 1f), (-1f, -1f)
+        ];
+
+        for (var ring = 1; ring <= 8; ring++)
+        {
+            var clearance = agentR + gap * ring;
+            foreach (var (dx, dy) in dirs)
+            {
+                var len = MathF.Sqrt(dx * dx + dy * dy);
+                var nx = dx / len;
+                var ny = dy / len;
+                // Empurra o centro do portal para fora da bola + metade do tamanho no eixo.
+                var pushX = clearance + MathF.Abs(nx) * hw;
+                var pushY = clearance + MathF.Abs(ny) * hh;
+                var cx = _agentX + nx * pushX;
+                var cy = _agentY + ny * pushY;
+                if (!BrowserOverlapsAgent(cx, cy, _browserSizeW, _browserSizeH))
+                {
+                    _browserWorldX = cx;
+                    _browserWorldY = cy;
+                    _browserWorldPlaced = true;
+                    UpsertBrowserEntity(visible: true);
+                    return;
+                }
+            }
+        }
+
+        // Fallback extremo: bem à direita no mundo infinito.
+        _browserWorldX = _agentX + agentR + gap * 3f + hw;
+        _browserWorldY = _agentY;
+        _browserWorldPlaced = true;
+        UpsertBrowserEntity(visible: true);
+    }
+
+    private void SyncEntityRegistry()
+    {
+        if (_width > 1f)
+            UpsertAgentEntity();
+
+        if (_browserWorldPlaced || IsBrowserEntityVisible)
+            UpsertBrowserEntity(IsBrowserEntityVisible);
+    }
+
+    private void UpsertAgentEntity()
+    {
+        _entities["agent"] = new MeshEntityEntry("agent", _agentX, _agentY, Visible: true, AgentAliases);
+    }
+
+    private void UpsertBrowserEntity(bool visible)
+    {
+        if (!_browserWorldPlaced && !visible)
+        {
+            if (_entities.TryGetValue("browser", out var existing))
+                _entities["browser"] = existing with { Visible = false };
+            return;
+        }
+
+        _entities["browser"] = new MeshEntityEntry(
+            "browser",
+            _browserWorldX,
+            _browserWorldY,
+            visible && (_browserWorldPlaced || IsBrowserEntityVisible),
+            BrowserAliases);
+    }
+
+    private bool TryResolveEntity(string query, out MeshEntityEntry entry)
+    {
+        entry = default!;
+        SyncEntityRegistry();
+        var key = NormalizeEntityQuery(query);
+        if (key.Length == 0)
+            return false;
+
+        if (_entities.TryGetValue(key, out entry!))
+            return true;
+
+        foreach (var candidate in _entities.Values)
+        {
+            if (candidate.Aliases.Any(a => string.Equals(a, key, StringComparison.OrdinalIgnoreCase)))
+            {
+                entry = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private string FormatVisibleIds()
+    {
+        SyncEntityRegistry();
+        var ids = _entities.Values.Where(e => e.Visible).Select(e => e.Id).ToArray();
+        return ids.Length == 0 ? "(nenhuma)" : string.Join(", ", ids);
+    }
+
+    private static string NormalizeEntityQuery(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return "";
+
+        var trimmed = query.Trim().ToLowerInvariant();
+        // Aceita frases curtas: "o navegador", "a bola", "centralize o browser"
+        foreach (var token in new[] { "navegador", "browser", "portal", "webview", "agente", "agent", "bola", "tars", "core" })
+        {
+            if (trimmed == token || trimmed.Contains(token, StringComparison.Ordinal))
+                return token;
+        }
+
+        return trimmed;
+    }
+
+    private readonly record struct MeshEntityEntry(string Id, float WorldX, float WorldY, bool Visible, string[] Aliases);
+
+    private bool BrowserOverlapsAgent(float centerX, float centerY, float width, float height)
+    {
+        var hw = width * 0.5f;
+        var hh = height * 0.5f;
+        var pad = Math.Max(20f, _coreRadius * 0.12f);
+        var agentR = _coreRadius + pad;
+
+        // Ponto do retângulo mais perto do centro da bola.
+        var nearestX = Math.Clamp(_agentX, centerX - hw, centerX + hw);
+        var nearestY = Math.Clamp(_agentY, centerY - hh, centerY + hh);
+        var dx = _agentX - nearestX;
+        var dy = _agentY - nearestY;
+        return dx * dx + dy * dy < agentR * agentR;
     }
 
     public void StartWelcomeIntro()
@@ -139,8 +458,30 @@ internal sealed class SpacetimeMesh
         var geometry = mode is ShellMode.Thinking or ShellMode.Armed ? ShellMode.Listening : mode;
         var agentScreenX = _agentX + _panX;
         var agentScreenY = _agentY + _panY;
+        var browserOpen = IsBrowserEntityVisible && _browserSizeW > 8f;
+        float browserCx = 0f, browserCy = 0f, browserHoleR = 0f;
+        if (browserOpen)
+        {
+            EnsureBrowserSize();
+            browserCx = _browserWorldX + _panX;
+            browserCy = _browserWorldY + _panY;
+            browserHoleR = 0.55f * MathF.Max(_browserSizeW, _browserSizeH);
+        }
+
         var hideAgentHole = _intro is WelcomeIntroPhase.FormingWord or WelcomeIntroPhase.HoldingWord;
-        DrawMesh(session, time, geometry, _audio, agentScreenX, agentScreenY, hideAgentHole);
+        DrawMesh(
+            session,
+            time,
+            geometry,
+            _audio,
+            agentScreenX,
+            agentScreenY,
+            _coreRadius,
+            hideAgentHole,
+            browserOpen,
+            browserCx,
+            browserCy,
+            browserHoleR);
 
         if (_intro is WelcomeIntroPhase.FormingWord or WelcomeIntroPhase.HoldingWord or WelcomeIntroPhase.MorphToCore)
             DrawWelcomeIntro(session, time, agentScreenX, agentScreenY);
@@ -412,7 +753,10 @@ internal sealed class SpacetimeMesh
         // Posição mundial fixa do agente — o pan move a câmera, não a bola.
         _agentX = _centerX;
         _agentY = _centerY;
+        UpsertAgentEntity();
         _coreRadius = Math.Max(92f, Math.Min(width, height) * 0.21f);
+        if (IsBrowserEntityVisible)
+            PlaceBrowserBesideAgent();
 
         _spacing = width < 640 ? 36f : 44f;
         // Malha maior que a tela para wrap infinito sem buracos.
@@ -499,9 +843,15 @@ internal sealed class SpacetimeMesh
         float audio,
         float agentScreenX,
         float agentScreenY,
-        bool hideAgentHole = false)
+        float agentHoleRadius,
+        bool hideAgentHole,
+        bool browserHoleOpen,
+        float browserCx,
+        float browserCy,
+        float browserHoleRadius)
     {
-        var radius = _coreRadius;
+        var radius = Math.Max(1f, agentHoleRadius);
+        var browserR = Math.Max(1f, browserHoleRadius);
         var reach = Math.Max(_width, _height) * 0.52f;
         var hoverRadius = Math.Max(88f, Math.Min(_width, _height) * 0.16f);
         var hoverDepth = 14f + _hoverStrength * 10f;
@@ -511,6 +861,19 @@ internal sealed class SpacetimeMesh
             && agentScreenX < _width + radius * 1.2f
             && agentScreenY > -radius * 1.2f
             && agentScreenY < _height + radius * 1.2f;
+        var browserVisible = browserHoleOpen
+            && browserCx > -browserR * 1.2f
+            && browserCx < _width + browserR * 1.2f
+            && browserCy > -browserR * 1.2f
+            && browserCy < _height + browserR * 1.2f;
+
+        bool InAgentHole(float px, float py) =>
+            agentVisible && Distance(px, py, agentScreenX, agentScreenY) < radius * 0.94f;
+
+        bool InBrowserHole(float px, float py) =>
+            browserVisible && Distance(px, py, browserCx, browserCy) < browserR * 0.94f;
+
+        bool InAnyHole(float px, float py) => InAgentHole(px, py) || InBrowserHole(px, py);
 
         for (var i = 0; i < _mesh.Length; i++)
         {
@@ -565,14 +928,19 @@ internal sealed class SpacetimeMesh
             {
                 var index = row * _columns + column;
                 ref var point = ref _mesh[index];
-                var screenDist = Distance(point.X, point.Y, agentScreenX, agentScreenY);
-                // Longe do agente: malha contínua. Perto e visível: buraco da bola.
-                if (agentVisible && screenDist < radius * 0.94f)
+                if (InAnyHole(point.X, point.Y))
                     continue;
 
+                var screenDist = Distance(point.X, point.Y, agentScreenX, agentScreenY);
                 var proximity = agentVisible
                     ? Math.Max(0, 1 - Math.Abs(screenDist - radius) / 210f)
                     : 0.35f;
+                if (browserVisible)
+                {
+                    var bDist = Distance(point.X, point.Y, browserCx, browserCy);
+                    proximity = Math.Max(proximity, Math.Max(0, 1 - Math.Abs(bDist - browserR) / 210f));
+                }
+
                 var hover = point.Hover;
                 var baseAlpha = 0.04f + proximity * 0.065f + hover * (0.12f + rub * 0.08f);
                 var whiten = hover * (0.35f + rub * 0.25f);
@@ -586,16 +954,14 @@ internal sealed class SpacetimeMesh
                 if (column < _columns - 1)
                 {
                     ref var right = ref _mesh[index + 1];
-                    var rightDist = Distance(right.X, right.Y, agentScreenX, agentScreenY);
-                    if ((!agentVisible || rightDist >= radius * 0.94f) && IsNear(point, right))
+                    if (!InAnyHole(right.X, right.Y) && IsNear(point, right))
                         session.DrawLine(point.X, point.Y, right.X, right.Y, color, stroke);
                 }
 
                 if (row < _rows - 1)
                 {
                     ref var down = ref _mesh[index + _columns];
-                    var downDist = Distance(down.X, down.Y, agentScreenX, agentScreenY);
-                    if ((!agentVisible || downDist >= radius * 0.94f) && IsNear(point, down))
+                    if (!InAnyHole(down.X, down.Y) && IsNear(point, down))
                         session.DrawLine(point.X, point.Y, down.X, down.Y, color, stroke);
                 }
             }
@@ -604,13 +970,19 @@ internal sealed class SpacetimeMesh
         for (var i = 0; i < _mesh.Length; i++)
         {
             ref var point = ref _mesh[i];
-            var screenDist = Distance(point.X, point.Y, agentScreenX, agentScreenY);
-            if (agentVisible && screenDist < radius * 0.95f)
+            if (InAnyHole(point.X, point.Y))
                 continue;
 
+            var screenDist = Distance(point.X, point.Y, agentScreenX, agentScreenY);
             var proximity = agentVisible
                 ? Math.Max(0, 1 - Math.Abs(screenDist - radius) / 190f)
                 : 0.4f;
+            if (browserVisible)
+            {
+                var bDist = Distance(point.X, point.Y, browserCx, browserCy);
+                proximity = Math.Max(proximity, Math.Max(0, 1 - Math.Abs(bDist - browserR) / 190f));
+            }
+
             var hover = point.Hover;
             var alpha = (byte)(Math.Clamp(0.14f + proximity * 0.24f + hover * 0.45f, 0f, 0.95f) * 255f);
             var size = 0.95f + hover * 1.35f;

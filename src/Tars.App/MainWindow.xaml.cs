@@ -25,6 +25,9 @@ public sealed partial class MainWindow : Window
     private readonly AtmospherePlayer _atmosphere = new();
     private AtmosphereSettings _atmosphereSettings = AtmosphereSettingsStore.Load();
     private bool _suppressAtmosphereToggle;
+    private BrowserPanelController? _browser;
+    private BrowserSettings _browserSettings = BrowserSettingsStore.Load();
+    private bool _suppressBrowserToggle;
     private HandLandmarker? _landmarker;
 
     private int _mode;
@@ -67,6 +70,22 @@ public sealed partial class MainWindow : Window
         ApplyAtmosphereSettingsToUi();
         _atmosphere.ApplySettings(_atmosphereSettings);
 
+        _browser = new BrowserPanelController(
+            BrowserViewHost,
+            BrowserLayer,
+            BrowserPortal,
+            BrowserCloseButton,
+            SyncBrowserPortalToMesh,
+            (w, h) => _mesh.SetBrowserSize(w, h));
+        ApplyBrowserSettingsToUi();
+
+        if (Content is FrameworkElement root)
+            root.SizeChanged += (_, _) =>
+            {
+                if (_browser?.IsVisible == true)
+                    SyncBrowserPortalToMesh();
+            };
+
         _mesh.WelcomeIntroCompleted += OnWelcomeIntroCompleted;
         _client.MessageReceived += OnPipeMessage;
         _errorTimer.Tick += (_, _) =>
@@ -91,11 +110,13 @@ public sealed partial class MainWindow : Window
             _visionTimer.Stop();
             _normalHand.Hide();
             CameraPanel.Visibility = Visibility.Collapsed;
+            _browser?.SetVisible(false);
             ClearHandHover();
         }
         else
         {
             _atmosphere.NotifyShellMode((ShellMode)Volatile.Read(ref _mode));
+            // Browser não abre sozinho no ready — evita init WebView2 no startup.
         }
     }
 
@@ -125,6 +146,98 @@ public sealed partial class MainWindow : Window
         _atmosphere.ApplySettings(_atmosphereSettings);
         _atmosphere.SetShellReady(_shellReady);
         _atmosphere.NotifyShellMode((ShellMode)Volatile.Read(ref _mode));
+    }
+
+    private void ApplyBrowserSettingsToUi()
+    {
+        _suppressBrowserToggle = true;
+        try
+        {
+            BrowserToggle.IsOn = _browserSettings.Enabled;
+        }
+        finally
+        {
+            _suppressBrowserToggle = false;
+        }
+
+        // Enabled só libera tools; o painel abre via show/goto (ou toggle ON).
+        if (!_browserSettings.Enabled)
+        {
+            _browser?.SetVisible(false);
+            _mesh.HideBrowserEntity();
+        }
+    }
+
+    private void OnBrowserToggled(object sender, RoutedEventArgs args)
+    {
+        if (_suppressBrowserToggle)
+            return;
+
+        _browserSettings.Enabled = BrowserToggle.IsOn;
+        BrowserSettingsStore.Save(_browserSettings);
+
+        if (_browserSettings.Enabled)
+        {
+            _browser?.SetVisible(true);
+            SyncBrowserPortalToMesh();
+        }
+        else
+        {
+            _browser?.SetVisible(false);
+            _mesh.HideBrowserEntity();
+        }
+
+        _ = _client.SendAsync(new WireMessage
+        {
+            Type = WireMessageType.SetBrowserEnabled,
+            Enabled = _browserSettings.Enabled
+        });
+    }
+
+    private int _portalSyncQueued;
+    private float _lastPortalLeft = float.NaN;
+    private float _lastPortalTop = float.NaN;
+
+    private void SyncBrowserPortalToMesh()
+    {
+        if (_browser is null || !_browser.IsVisible)
+        {
+            _mesh.HideBrowserEntity();
+            _lastPortalLeft = float.NaN;
+            return;
+        }
+
+        _mesh.ShowBrowserEntity();
+        if (!_mesh.TryGetBrowserScreen(out var left, out var top, out var width, out var height))
+            return;
+
+        _browser.PlaceAtScreen(left, top, width, height);
+        _lastPortalLeft = left;
+        _lastPortalTop = top;
+    }
+
+    /// <summary>Atualiza posição do portal com o pan — throttled, sem reflow por frame.</summary>
+    private void QueueBrowserPortalSync()
+    {
+        if (_browser is null || !_browser.IsVisible)
+            return;
+
+        if (!_mesh.TryGetBrowserScreen(out var left, out var top, out _, out _))
+            return;
+
+        if (!float.IsNaN(_lastPortalLeft)
+            && Math.Abs(_lastPortalLeft - left) < 0.5f
+            && Math.Abs(_lastPortalTop - top) < 0.5f)
+            return;
+
+        if (Interlocked.Exchange(ref _portalSyncQueued, 1) != 0)
+            return;
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            Interlocked.Exchange(ref _portalSyncQueued, 0);
+            SyncBrowserPortalToMesh();
+        });
     }
 
     private void OnWelcomeIntroCompleted()
@@ -251,6 +364,8 @@ public sealed partial class MainWindow : Window
             hand,
             handX,
             handY);
+
+        QueueBrowserPortalSync();
     }
 
     private async void OnToggleSettings(object sender, RoutedEventArgs args)
@@ -580,7 +695,93 @@ public sealed partial class MainWindow : Window
                     ApplyCaption();
                 }
                 break;
+
+            case WireMessageType.BrowserCommand:
+                _ = HandleBrowserCommandAsync(message);
+                break;
+
+            case WireMessageType.MeshCommand:
+                _ = HandleMeshCommandAsync(message);
+                break;
         }
+    }
+
+    private async Task HandleBrowserCommandAsync(WireMessage message)
+    {
+        if (_browser is null)
+        {
+            await _client.SendAsync(new WireMessage
+            {
+                Type = WireMessageType.BrowserResult,
+                RequestId = message.RequestId,
+                Ok = false,
+                Message = "Browser nao inicializado."
+            });
+            return;
+        }
+
+        var result = await _browser.ExecuteAsync(message);
+        await _client.SendAsync(result);
+    }
+
+    private async Task HandleMeshCommandAsync(WireMessage message)
+    {
+        var action = message.Action ?? "";
+        WireMessage result;
+        try
+        {
+            if (string.Equals(action, WireMeshAction.ListEntities, StringComparison.OrdinalIgnoreCase))
+            {
+                result = new WireMessage
+                {
+                    Type = WireMessageType.MeshResult,
+                    RequestId = message.RequestId,
+                    Ok = true,
+                    Message = _mesh.ListEntities()
+                };
+            }
+            else if (string.Equals(action, WireMeshAction.CenterEntity, StringComparison.OrdinalIgnoreCase))
+            {
+                var query = message.Text ?? "";
+                var ok = _mesh.TryCenterOnEntity(query, out var panX, out var panY, out var status);
+                if (ok)
+                {
+                    _meshPanX = panX;
+                    _meshPanY = panY;
+                    QueueBrowserPortalSync();
+                }
+
+                result = new WireMessage
+                {
+                    Type = WireMessageType.MeshResult,
+                    RequestId = message.RequestId,
+                    Ok = ok,
+                    Message = status
+                };
+            }
+            else
+            {
+                result = new WireMessage
+                {
+                    Type = WireMessageType.MeshResult,
+                    RequestId = message.RequestId,
+                    Ok = false,
+                    Message = $"Acao de mesh desconhecida: {action}"
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            result = new WireMessage
+            {
+                Type = WireMessageType.MeshResult,
+                RequestId = message.RequestId,
+                Ok = false,
+                Message = $"Mesh erro: {ex.Message}"
+            };
+        }
+
+        await _client.SendAsync(result);
     }
 
     private void ApplyOnboardingPhase(WireMessage message)

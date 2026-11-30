@@ -69,6 +69,47 @@
             CharacterSpacing="240"
             Foreground="{StaticResource CaptionBrush}" />
 
+        <!-- Browser: hit-test só no portal (Canvas sem Background deixa a malha receber o resto) -->
+        <Canvas
+            x:Name="BrowserLayer"
+            Visibility="Collapsed"
+            IsHitTestVisible="True">
+            <Border
+                x:Name="BrowserPortal"
+                Width="420"
+                Height="360"
+                Canvas.Left="0"
+                Canvas.Top="0"
+                IsHitTestVisible="True"
+                Background="#FF08090C"
+                BorderBrush="{StaticResource GhostBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="6">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Margin="12,8,8,6" IsHitTestVisible="True">
+                        <TextBlock
+                            Text="BROWSER"
+                            FontFamily="{StaticResource InterMedium}"
+                            FontSize="11"
+                            CharacterSpacing="240"
+                            Foreground="{StaticResource CaptionBrush}"
+                            VerticalAlignment="Center"
+                            IsHitTestVisible="False" />
+                        <Button
+                            x:Name="BrowserCloseButton"
+                            Content="FECHAR"
+                            Style="{StaticResource GhostButton}"
+                            HorizontalAlignment="Right" />
+                    </Grid>
+                    <Grid x:Name="BrowserViewHost" Grid.Row="1" IsHitTestVisible="True" />
+                </Grid>
+            </Border>
+        </Canvas>
+
         <!-- Painel de configuracoes (secoes) -->
         <Grid
             x:Name="SettingsLayer"
@@ -256,6 +297,29 @@
                                 Style="{StaticResource GhostButton}"
                                 HorizontalAlignment="Left"
                                 Click="OnTogglePreview" />
+                        </StackPanel>
+
+                        <Border Height="1" Background="#22FFFFFF" />
+
+                        <StackPanel Spacing="12">
+                            <TextBlock
+                                Text="BROWSER"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="Painel WebView2 embutido · tools do assistente"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
+                            <ToggleSwitch
+                                x:Name="BrowserToggle"
+                                OffContent="OFF"
+                                OnContent="ON"
+                                IsOn="False"
+                                Toggled="OnBrowserToggled" />
                         </StackPanel>
 
                         <Border Height="1" Background="#22FFFFFF" />

@@ -24,6 +24,31 @@ public static class WireMessageType
     public const string EnrollmentProgress = "EnrollmentProgress";
     public const string OnboardingPhase = "OnboardingPhase";
     public const string OnboardingVisualDone = "OnboardingVisualDone";
+    public const string BrowserCommand = "BrowserCommand";
+    public const string BrowserResult = "BrowserResult";
+    public const string SetBrowserEnabled = "SetBrowserEnabled";
+    public const string MeshCommand = "MeshCommand";
+    public const string MeshResult = "MeshResult";
+}
+
+public static class WireBrowserAction
+{
+    public const string Goto = "goto";
+    public const string Snapshot = "snapshot";
+    public const string Click = "click";
+    public const string Fill = "fill";
+    public const string GetText = "get_text";
+    public const string Show = "show";
+    public const string Hide = "hide";
+    public const string Resize = "resize";
+    public const string Scroll = "scroll";
+    public const string PressKey = "press_key";
+}
+
+public static class WireMeshAction
+{
+    public const string CenterEntity = "center_entity";
+    public const string ListEntities = "list_entities";
 }
 
 public static class WireOnboardingPhase
@@ -83,4 +108,20 @@ public sealed class WireMessage
     public string[]? AvailableWakeEngines { get; set; }
 
     public bool? WakeEnrolled { get; set; }
+
+    /// <summary>Correlação request/response (browser tools).</summary>
+    public string? RequestId { get; set; }
+
+    /// <summary>Ação do browser/mesh: goto, snapshot, center_entity, list_entities, etc.</summary>
+    public string? Action { get; set; }
+
+    public bool? Ok { get; set; }
+
+    public bool? Enabled { get; set; }
+
+    /// <summary>Largura do portal (browser_resize).</summary>
+    public float? Width { get; set; }
+
+    /// <summary>Altura do portal (browser_resize).</summary>
+    public float? Height { get; set; }
 }

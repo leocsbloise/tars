@@ -1,4 +1,6 @@
 using System.Text;
+using Tars.Browser;
+using Tars.Mesh;
 using Tars.Protocol;
 using Tars.Voice.Wake;
 using Microsoft.Extensions.AI;
@@ -20,6 +22,8 @@ internal sealed class TarsHost
     private readonly WakeTemplateStore _templates;
     private readonly UserProfileStore _profiles;
     private readonly OnboardingController _onboarding;
+    private readonly BrowserPipeBridge _browser;
+    private readonly MeshPipeBridge _mesh;
     private readonly string _configPath;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
@@ -48,6 +52,8 @@ internal sealed class TarsHost
         WakeEnrollmentService enrollment,
         WakeTemplateStore templates,
         UserProfileStore profiles,
+        BrowserPipeBridge browser,
+        MeshPipeBridge mesh,
         WakeEngineKind initialWakeEngine,
         string configPath)
     {
@@ -61,6 +67,8 @@ internal sealed class TarsHost
         _enrollment = enrollment;
         _templates = templates;
         _profiles = profiles;
+        _browser = browser;
+        _mesh = mesh;
         _configPath = configPath;
         _inputDeviceId = AudioDevices.DefaultCaptureId();
         _outputDeviceId = AudioDevices.DefaultRenderId();
@@ -102,6 +110,8 @@ internal sealed class TarsHost
 
             await server.WaitForConnectionAsync(cancellationToken);
             _connection = server;
+            _browser.Bind(SendAsync);
+            _mesh.Bind(SendAsync);
             _sessionLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var alwaysOn = Task.Run(() => RunAlwaysOnAsync(_sessionLifetime.Token), CancellationToken.None);
 
@@ -144,6 +154,8 @@ internal sealed class TarsHost
 
                 _sessionLifetime.Dispose();
                 _sessionLifetime = null;
+                _browser.Unbind();
+                _mesh.Unbind();
                 _connection = null;
             }
         }
@@ -311,6 +323,18 @@ internal sealed class TarsHost
 
             case WireMessageType.OnboardingVisualDone:
                 _onboarding.SignalVisualDone();
+                break;
+
+            case WireMessageType.BrowserResult:
+                _browser.HandleResult(message);
+                break;
+
+            case WireMessageType.MeshResult:
+                _mesh.HandleResult(message);
+                break;
+
+            case WireMessageType.SetBrowserEnabled:
+                BrowserSettingsStore.Save(new BrowserSettings { Enabled = message.Enabled == true });
                 break;
         }
     }

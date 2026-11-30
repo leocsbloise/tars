@@ -1,6 +1,6 @@
 namespace Tars.Voice.Wake;
 
-/// <summary>Wake por similaridade com templates matriculados do usuario (Ei Tars).</summary>
+/// <summary>Wake por similaridade com templates matriculados do usuario (Tars).</summary>
 internal sealed class EnrolledWakeWordDetector : IWakeWordDetector
 {
     private static readonly TimeSpan Cooldown = TimeSpan.FromMilliseconds(1500);
@@ -22,7 +22,7 @@ internal sealed class EnrolledWakeWordDetector : IWakeWordDetector
         var profile = _store.Load();
         if (profile is null || profile.Templates.Count == 0)
         {
-            Console.WriteLine("Wake enrolled: sem matricula. Abra configs e matricule Ei Tars.");
+            Console.WriteLine($"Wake enrolled: sem matricula. Abra configs e matricule {WakeEnrollmentService.Phrase}.");
             // Espera cancelamento em vez de busy-loop quente.
             try
             {
@@ -87,10 +87,11 @@ internal sealed class EnrolledWakeWordDetector : IWakeWordDetector
                 continue;
             }
 
-            if (WakeEnrollmentService.ValidateQc(bytes) is not null)
+            var trimmed = WakeAudio.TrimSilence(bytes);
+            if (WakeEnrollmentService.ValidateQc(trimmed) is not null)
                 continue;
 
-            var embedding = _encoder.Encode(bytes);
+            var embedding = _encoder.Encode(trimmed);
             var score = Score(embedding, profile);
             if (score < profile.Threshold)
             {

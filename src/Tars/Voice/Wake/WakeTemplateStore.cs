@@ -26,6 +26,7 @@ internal sealed class WakeTemplateStore
 
     private readonly string _directory;
     private readonly string _profilePath;
+    private readonly string _legacyProfilePath;
     private WakeProfile? _cached;
 
     public WakeTemplateStore(string? directory = null)
@@ -36,7 +37,9 @@ internal sealed class WakeTemplateStore
                 "Tars",
                 "Wake");
         Directory.CreateDirectory(_directory);
-        _profilePath = Path.Combine(_directory, "ei-tars.profile.json");
+        _profilePath = Path.Combine(_directory, "tars.profile.json");
+        _legacyProfilePath = Path.Combine(_directory, "ei-tars.profile.json");
+        MigrateLegacyIfNeeded();
     }
 
     public string DirectoryPath => _directory;
@@ -46,14 +49,21 @@ internal sealed class WakeTemplateStore
     public WakeProfile? Load()
     {
         if (_cached is not null)
-            return _cached;
+            return IsCurrentPhrase(_cached) ? _cached : null;
 
         if (!File.Exists(_profilePath))
             return null;
 
         try
         {
-            _cached = JsonSerializer.Deserialize<WakeProfile>(File.ReadAllText(_profilePath), JsonOptions);
+            var profile = JsonSerializer.Deserialize<WakeProfile>(File.ReadAllText(_profilePath), JsonOptions);
+            if (profile is null || !IsCurrentPhrase(profile) || profile.Templates.Count == 0)
+            {
+                Clear();
+                return null;
+            }
+
+            _cached = profile;
             return _cached;
         }
         catch
@@ -65,8 +75,11 @@ internal sealed class WakeTemplateStore
     public void Save(WakeProfile profile)
     {
         Directory.CreateDirectory(_directory);
+        profile.Phrase = WakeEnrollmentService.Phrase;
         File.WriteAllText(_profilePath, JsonSerializer.Serialize(profile, JsonOptions));
         _cached = profile;
+        if (File.Exists(_legacyProfilePath))
+            File.Delete(_legacyProfilePath);
     }
 
     public void Clear()
@@ -74,7 +87,36 @@ internal sealed class WakeTemplateStore
         _cached = null;
         if (File.Exists(_profilePath))
             File.Delete(_profilePath);
+        if (File.Exists(_legacyProfilePath))
+            File.Delete(_legacyProfilePath);
     }
 
     public void InvalidateCache() => _cached = null;
+
+    private void MigrateLegacyIfNeeded()
+    {
+        // Perfil "Ei Tars" não serve para a frase "Tars".
+        if (File.Exists(_legacyProfilePath))
+        {
+            try { File.Delete(_legacyProfilePath); }
+            catch { /* ignore */ }
+        }
+
+        if (!File.Exists(_profilePath))
+            return;
+
+        try
+        {
+            var profile = JsonSerializer.Deserialize<WakeProfile>(File.ReadAllText(_profilePath), JsonOptions);
+            if (profile is not null && !IsCurrentPhrase(profile))
+                Clear();
+        }
+        catch
+        {
+            Clear();
+        }
+    }
+
+    private static bool IsCurrentPhrase(WakeProfile profile) =>
+        string.Equals(profile.Phrase?.Trim(), WakeEnrollmentService.Phrase, StringComparison.OrdinalIgnoreCase);
 }

@@ -11,6 +11,10 @@ var configuration = new ConfigurationBuilder()
     .Build();
 
 var configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.Local.json");
+Console.OutputEncoding = System.Text.Encoding.UTF8;
+
+if (args.Contains("--generate-onboarding-tts"))
+    return await OnboardingTtsGenerator.RunAsync(args);
 
 var apiKey = configuration["Grok:ApiKey"];
 var endpoint = configuration["Grok:Endpoint"];
@@ -38,6 +42,7 @@ var chatOptions = new ChatOptions
     Tools =
     [
         AIFunctionFactory.Create(DeviceLocation.GetCurrentAsync, name: "get_current_location"),
+        AIFunctionFactory.Create(ReverseGeocoding.ResolveAsync, name: "resolve_place_from_coordinates"),
         AIFunctionFactory.Create(Weather.GetCurrentAsync, name: "get_current_weather")
     ]
 };
@@ -66,21 +71,25 @@ elevenLabs.DefaultRequestHeaders.Add("xi-api-key", elevenKey);
 var session = new TarsSession(chatClient, chatOptions, systemMessages);
 var microphone = new WindowsMicrophone();
 ISpeechToTextClient speechToText = new ElevenSpeechToText(elevenLabs);
-var textToSpeech = await ElevenSpeechSynthesizer.CreateAsync(elevenLabs, configuration["ElevenLabs:VoiceId"]);
+var textToSpeech = await ElevenSpeechSynthesizer.CreateAsync(
+    elevenLabs,
+    configuration["ElevenLabs:VoiceId"],
+    configuration["ElevenLabs:Model"],
+    configuration["ElevenLabs:LanguageCode"] ?? "pt");
 var speaker = new WindowsSpeaker();
 
 IAudioEncoder wakeEncoder = new MfccAudioEncoder();
 var wakeTemplates = new WakeTemplateStore();
 var wakeEnrollment = new WakeEnrollmentService(wakeEncoder, wakeTemplates);
 var wakeFactory = new WakeWordDetectorFactory(wakeEncoder, wakeTemplates);
+var userProfiles = new UserProfileStore();
+session.UpsertProfileBlock(userProfiles.RenderSystemBlock());
 
 var configuredEngine = WakeEngineKindParser.Parse(configuration["Wake:Engine"]);
 // Sem matrícula, não inicia em enrolled (evita idle infinito sem templates).
 var wakeEngine = configuredEngine == WakeEngineKind.Enrolled && !wakeTemplates.HasEnrollment
     ? WakeEngineKind.Onnx
     : configuredEngine;
-
-Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 if (args.Contains("--host"))
 {
@@ -93,6 +102,7 @@ if (args.Contains("--host"))
         wakeFactory,
         wakeEnrollment,
         wakeTemplates,
+        userProfiles,
         wakeEngine,
         configPath);
     await host.RunAsync();

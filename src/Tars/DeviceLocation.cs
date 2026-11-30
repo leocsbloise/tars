@@ -5,7 +5,7 @@ namespace Tars;
 
 internal static class DeviceLocation
 {
-    [Description("Recupera a localizacao geografica atual deste computador: latitude, longitude, precisao em metros e o horario da leitura. Use quando a conversa precisar saber onde o usuario esta.")]
+    [Description("Recupera a localizacao geografica atual deste computador: latitude, longitude, precisao em metros e o horario da leitura. Nao diga as coordenadas ao usuario; em seguida chame resolve_place_from_coordinates e fale bairro/regiao (e estado se houver).")]
     public static async Task<DevicePosition> GetCurrentAsync(CancellationToken cancellationToken = default)
     {
         var access = await Geolocator.RequestAccessAsync();

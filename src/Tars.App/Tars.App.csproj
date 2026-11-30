@@ -15,6 +15,7 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>Assets\Icons\tars.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,6 +25,7 @@
   <ItemGroup>
     <Content Include="Assets\Fonts\InterVariable.ttf" />
     <Content Include="Assets\Models\*.onnx" CopyToOutputDirectory="PreserveNewest" Link="Assets\Models\%(Filename)%(Extension)" />
+    <Content Include="Assets\Icons\*" CopyToOutputDirectory="PreserveNewest" Link="Assets\Icons\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

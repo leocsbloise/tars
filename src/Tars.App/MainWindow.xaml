@@ -130,6 +130,25 @@
                                 MaxWidth="999"
                                 SelectionChanged="OnOutputDeviceChanged" />
                             <TextBlock
+                                Text="ATMOSFERA"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Margin="0,8,0,0"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="Cama musical em idle · arquivo local"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
+                            <ToggleSwitch
+                                x:Name="AtmosphereToggle"
+                                OffContent="OFF"
+                                OnContent="ON"
+                                IsOn="False"
+                                Toggled="OnAtmosphereToggled" />
+                            <TextBlock
                                 Text="WAKE WORD"
                                 FontFamily="{StaticResource InterMedium}"
                                 FontSize="11"
@@ -137,7 +156,7 @@
                                 Margin="0,8,0,0"
                                 Foreground="{StaticResource CaptionBrush}" />
                             <TextBlock
-                                Text="Matricule sua voz dizendo Ei Tars"
+                                Text="Matricule sua voz dizendo Tars"
                                 FontFamily="{StaticResource Inter}"
                                 FontSize="12"
                                 Foreground="{StaticResource CaptionBrush}"
@@ -165,7 +184,7 @@
                                         Foreground="#EEF2F7" />
                                     <TextBlock
                                         x:Name="EnrollmentHintText"
-                                        Text="Toque em MATRICULAR e diga Ei Tars varias vezes."
+                                        Text="Toque em MATRICULAR e diga Tars varias vezes (ate 16)."
                                         FontFamily="{StaticResource Inter}"
                                         FontSize="12"
                                         Foreground="{StaticResource CaptionBrush}"
@@ -174,7 +193,7 @@
                                     <ProgressBar
                                         x:Name="EnrollmentProgressBar"
                                         Minimum="0"
-                                        Maximum="8"
+                                        Maximum="16"
                                         Value="0"
                                         Height="6"
                                         IsIndeterminate="False" />
@@ -248,12 +267,24 @@
                                 FontSize="11"
                                 CharacterSpacing="200"
                                 Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="F11 alterna tela cheia"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
                             <Button
                                 x:Name="FullScreenToggleButton"
                                 Content="TELA CHEIA"
                                 Style="{StaticResource GhostButton}"
                                 HorizontalAlignment="Left"
                                 Click="OnToggleFullScreen" />
+                            <Button
+                                x:Name="ExitAppButton"
+                                Content="SAIR"
+                                Style="{StaticResource GhostButton}"
+                                HorizontalAlignment="Left"
+                                Click="OnExitApp" />
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

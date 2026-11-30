@@ -29,6 +29,6 @@ internal static class WakeEngineKindParser
     {
         WakeEngineKind.Whisper => "Whisper (local)",
         WakeEngineKind.Onnx => "ONNX (local)",
-        _ => "Matriculado (Ei Tars)"
+        _ => "Matriculado (Tars)"
     };
 }

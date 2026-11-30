@@ -91,7 +91,8 @@ internal sealed class OnnxWakeWordDetector : IWakeWordDetector
 
     private float ScoreUtterance(ReadOnlySpan<byte> pcm)
     {
-        var features = WakeAudio.BuildEnvelopeFeatures(pcm);
+        var trimmed = WakeAudio.TrimSilence(pcm);
+        var features = WakeAudio.BuildEnvelopeFeatures(trimmed);
         if (_session is null)
             return WakeAudio.ScoreShortWakeEnvelope(features);
 

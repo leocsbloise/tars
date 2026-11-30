@@ -53,6 +53,41 @@ internal static partial class WakeAudio
         protected override void Dispose(bool disposing) { /* leave inner open */ }
     }
 
+    /// <summary>
+    /// Remove silêncio inicial/final (pad do end-of-utterance). QC e MFCC devem usar o resultado.
+    /// </summary>
+    public static byte[] TrimSilence(ReadOnlySpan<byte> pcm16Mono, float padSec = 0.04f)
+    {
+        const int windowSamples = 320; // 20 ms
+        var windowBytes = windowSamples * 2;
+        if (pcm16Mono.Length < windowBytes)
+            return pcm16Mono.ToArray();
+
+        var first = -1;
+        var lastExclusive = -1;
+        for (var i = 0; i + windowBytes <= pcm16Mono.Length; i += windowBytes)
+        {
+            var level = AudioLevel.FromPcm16(pcm16Mono.Slice(i, windowBytes));
+            if (level < SilenceThreshold)
+                continue;
+
+            if (first < 0)
+                first = i;
+            lastExclusive = i + windowBytes;
+        }
+
+        if (first < 0 || lastExclusive <= first)
+            return [];
+
+        var padBytes = Math.Max(0, (int)(padSec * SampleRate) * 2);
+        var start = Math.Max(0, first - padBytes);
+        var end = Math.Min(pcm16Mono.Length, lastExclusive + padBytes);
+        if (((end - start) & 1) != 0)
+            end--;
+
+        return pcm16Mono.Slice(start, end - start).ToArray();
+    }
+
     public static float[] BuildEnvelopeFeatures(ReadOnlySpan<byte> pcm16Mono)
     {
         // [durationSec, peak, meanSpeech, peakCountNorm, attack, release]

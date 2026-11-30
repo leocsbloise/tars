@@ -22,6 +22,21 @@ public static class WireMessageType
     public const string EnrollmentCommit = "EnrollmentCommit";
     public const string EnrollmentClear = "EnrollmentClear";
     public const string EnrollmentProgress = "EnrollmentProgress";
+    public const string OnboardingPhase = "OnboardingPhase";
+    public const string OnboardingVisualDone = "OnboardingVisualDone";
+}
+
+public static class WireOnboardingPhase
+{
+    public const string WelcomeVisual = "welcomeVisual";
+    public const string WelcomeSpeak = "welcomeSpeak";
+    public const string AskName = "askName";
+    public const string ConfirmName = "confirmName";
+    public const string AskDob = "askDob";
+    public const string ConfirmDob = "confirmDob";
+    public const string ConfirmLocation = "confirmLocation";
+    public const string VoiceEnroll = "voiceEnroll";
+    public const string Ready = "ready";
 }
 
 public static class WireState

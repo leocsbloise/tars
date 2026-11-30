@@ -18,6 +18,8 @@ internal sealed class TarsHost
     private readonly WakeSession _wake;
     private readonly WakeEnrollmentService _enrollment;
     private readonly WakeTemplateStore _templates;
+    private readonly UserProfileStore _profiles;
+    private readonly OnboardingController _onboarding;
     private readonly string _configPath;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
@@ -26,11 +28,13 @@ internal sealed class TarsHost
     private CancellationTokenSource? _turn;
     private CancellationTokenSource? _capture;
     private CancellationTokenSource? _enrollmentCts;
+    private TaskCompletionSource? _enrollmentDone;
     private long _lastLevelAt;
     private int _generation;
     private int _manualTurn;
     private int _voicePaused;
     private int _enrolling;
+    private int _onboardingActive;
     private string? _inputDeviceId;
     private string? _outputDeviceId;
 
@@ -43,6 +47,7 @@ internal sealed class TarsHost
         IWakeWordDetectorFactory wakeFactory,
         WakeEnrollmentService enrollment,
         WakeTemplateStore templates,
+        UserProfileStore profiles,
         WakeEngineKind initialWakeEngine,
         string configPath)
     {
@@ -55,11 +60,28 @@ internal sealed class TarsHost
         _wake = new WakeSession(wakeFactory, initialWakeEngine);
         _enrollment = enrollment;
         _templates = templates;
+        _profiles = profiles;
         _configPath = configPath;
         _inputDeviceId = AudioDevices.DefaultCaptureId();
         _outputDeviceId = AudioDevices.DefaultRenderId();
         _microphone.SetDeviceId(_inputDeviceId);
         _speaker.SetDeviceId(_outputDeviceId);
+        _session.UpsertProfileBlock(_profiles.RenderSystemBlock());
+        var voiceId = textToSpeech is ElevenSpeechSynthesizer eleven
+            ? eleven.VoiceId
+            : "default";
+        var speechBank = new OnboardingSpeechBank(voiceId);
+        _onboarding = new OnboardingController(
+            session,
+            microphone,
+            speechToText,
+            textToSpeech,
+            speaker,
+            speechBank,
+            profiles,
+            SendAsync,
+            RunOnboardingEnrollmentAsync,
+            PublishLevel);
     }
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
@@ -85,8 +107,11 @@ internal sealed class TarsHost
 
             try
             {
+                // Trava always-on antes do gate; o onboarding libera ao terminar.
+                Interlocked.Exchange(ref _onboardingActive, 1);
                 await SendAsync(State(WireState.Idle), cancellationToken);
                 await SendAsync(BuildDevicesMessage(), cancellationToken);
+                _ = Task.Run(() => RunOnboardingGateAsync(_sessionLifetime.Token), CancellationToken.None);
 
                 while (server.IsConnected && !cancellationToken.IsCancellationRequested)
                 {
@@ -132,7 +157,8 @@ internal sealed class TarsHost
         {
             if (Volatile.Read(ref _manualTurn) != 0
                 || Volatile.Read(ref _voicePaused) != 0
-                || Volatile.Read(ref _enrolling) != 0)
+                || Volatile.Read(ref _enrolling) != 0
+                || Volatile.Read(ref _onboardingActive) != 0)
             {
                 await Task.Delay(40, cancellationToken);
                 continue;
@@ -282,6 +308,46 @@ internal sealed class TarsHost
             case WireMessageType.EnrollmentClear:
                 await ClearEnrollmentAsync();
                 break;
+
+            case WireMessageType.OnboardingVisualDone:
+                _onboarding.SignalVisualDone();
+                break;
+        }
+    }
+
+    private async Task RunOnboardingGateAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _onboarding.RunAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Onboarding: erro — {ex.Message}");
+            await SendAsync(new WireMessage { Type = WireMessageType.Error, Message = ex.Message }, CancellationToken.None);
+            await SendAsync(new WireMessage
+            {
+                Type = WireMessageType.OnboardingPhase,
+                State = WireOnboardingPhase.Ready,
+                Text = "Pronto"
+            }, CancellationToken.None);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _onboardingActive, 0);
+        }
+    }
+
+    private async Task RunOnboardingEnrollmentAsync(CancellationToken cancellationToken)
+    {
+        _enrollmentDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (cancellationToken.Register(() => _enrollmentDone.TrySetCanceled(cancellationToken)))
+        {
+            await StartEnrollmentAsync();
+            await _enrollmentDone.Task;
         }
     }
 
@@ -329,6 +395,8 @@ internal sealed class TarsHost
                 Text = "Matricula cancelada"
             });
         }
+
+        _enrollmentDone?.TrySetCanceled();
     }
 
     private void StopEnrollmentInternal()
@@ -371,6 +439,7 @@ internal sealed class TarsHost
             Text = "Matricula concluida"
         });
         await SendAsync(BuildDevicesMessage());
+        _enrollmentDone?.TrySetResult();
     }
 
     private async Task ClearEnrollmentAsync()
@@ -418,7 +487,8 @@ internal sealed class TarsHost
                 await using var audio = await _microphone.CaptureUtteranceAsync(
                     cancellationToken,
                     PublishLevel,
-                    waitForSpeech: true);
+                    waitForSpeech: true,
+                    endSilence: TimeSpan.FromMilliseconds(400));
 
                 if (cancellationToken.IsCancellationRequested)
                     break;
@@ -427,7 +497,11 @@ internal sealed class TarsHost
                 await audio.CopyToAsync(memory, cancellationToken);
                 var wav = memory.ToArray();
                 var pcm = ExtractPcm16FromWav(wav);
-                Console.WriteLine($"Enrollment: capturado {pcm.Length} bytes PCM ({pcm.Length / (float)(WakeAudio.SampleRate * 2):F2}s)");
+                var trimmed = WakeAudio.TrimSilence(pcm);
+                Console.WriteLine(
+                    $"Enrollment: capturado {pcm.Length} bytes PCM " +
+                    $"({pcm.Length / (float)(WakeAudio.SampleRate * 2):F2}s bruto, " +
+                    $"{trimmed.Length / (float)(WakeAudio.SampleRate * 2):F2}s aparado)");
 
                 var result = _enrollment.TryAddSample(pcm);
                 if (result.Accepted)
@@ -635,7 +709,9 @@ internal sealed class TarsHost
         if (!await EmitAsync(generation, State(WireState.Speaking), turnToken))
             return false;
 
-        var spoken = await _textToSpeech.GetAudioAsync(reply.ToString(), cancellationToken: turnToken);
+        var replyText = reply.ToString();
+        Console.WriteLine($"TTS << {replyText}");
+        var spoken = await _textToSpeech.GetAudioAsync(replyText, cancellationToken: turnToken);
         var content = spoken.Contents.OfType<DataContent>().FirstOrDefault();
         if (content?.Data is { Length: > 0 } data)
         {

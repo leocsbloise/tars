@@ -1,3 +1,5 @@
+using Tars.Protocol;
+
 namespace Tars.Voice.Wake;
 
 internal sealed class EnrollmentSampleResult
@@ -11,11 +13,12 @@ internal sealed class EnrollmentSampleResult
 
 internal sealed class WakeEnrollmentService
 {
-    public const string Phrase = "Ei Tars";
-    public const int TargetSamples = 8;
-    public const int MinimumSamples = 5;
-    private const float MinDurationSec = 0.40f;
-    private const float MaxDurationSec = 1.40f;
+    public const string Phrase = WakeEnrollmentDefaults.Phrase;
+    public const int TargetSamples = WakeEnrollmentDefaults.TargetSamples;
+    public const int MinimumSamples = WakeEnrollmentDefaults.MinimumSamples;
+    // Frase curta: janela um pouco mais apertada no máximo.
+    private const float MinDurationSec = 0.22f;
+    private const float MaxDurationSec = 1.10f;
     private const float MinPeak = 0.12f;
 
     private readonly IAudioEncoder _encoder;
@@ -50,7 +53,8 @@ internal sealed class WakeEnrollmentService
         if (!_active)
             return new EnrollmentSampleResult { Accepted = false, Error = "Matricula nao iniciada.", TargetCount = TargetSamples };
 
-        var qc = ValidateQc(pcm16Mono);
+        var trimmed = WakeAudio.TrimSilence(pcm16Mono);
+        var qc = ValidateQc(trimmed);
         if (qc is not null)
         {
             return new EnrollmentSampleResult
@@ -63,7 +67,7 @@ internal sealed class WakeEnrollmentService
             };
         }
 
-        var embedding = _encoder.Encode(pcm16Mono);
+        var embedding = _encoder.Encode(trimmed);
         if (embedding.All(v => Math.Abs(v) < 1e-8f))
         {
             return new EnrollmentSampleResult
@@ -85,7 +89,7 @@ internal sealed class WakeEnrollmentService
                 return new EnrollmentSampleResult
                 {
                     Accepted = false,
-                    Error = "Amostra muito diferente das anteriores. Diga Ei Tars de novo.",
+                    Error = $"Amostra muito diferente das anteriores. Diga {Phrase} de novo.",
                     AcceptedCount = _pending.Count,
                     TargetCount = TargetSamples,
                     ReadyToCommit = _pending.Count >= MinimumSamples
@@ -124,15 +128,18 @@ internal sealed class WakeEnrollmentService
         return profile;
     }
 
+    /// <summary>QC sobre PCM já aparado (ou bruto — apará internamente).</summary>
     public static string? ValidateQc(ReadOnlySpan<byte> pcm16Mono)
     {
-        var duration = pcm16Mono.Length / (float)(WakeAudio.SampleRate * 2);
+        // Idempotente se o caller já tiver aparado.
+        var trimmed = WakeAudio.TrimSilence(pcm16Mono);
+        var duration = trimmed.Length / (float)(WakeAudio.SampleRate * 2);
         if (duration < MinDurationSec)
-            return "Muito curto. Diga Ei Tars com calma.";
+            return $"Muito curto. Diga {Phrase} com calma.";
         if (duration > MaxDurationSec)
-            return "Muito longo. Diga so Ei Tars.";
+            return $"Muito longo. Diga so {Phrase}.";
 
-        var features = WakeAudio.BuildEnvelopeFeatures(pcm16Mono);
+        var features = WakeAudio.BuildEnvelopeFeatures(trimmed);
         if (features[1] < MinPeak)
             return "Volume baixo. Fale um pouco mais perto.";
 

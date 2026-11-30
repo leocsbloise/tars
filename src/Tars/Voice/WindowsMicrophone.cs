@@ -23,26 +23,30 @@ internal sealed class WindowsMicrophone : IAudioCapture
             cancellationToken,
             onLevel,
             waitForSpeech: false,
-            endOnSilence: false);
+            endOnSilence: false,
+            endSilence: EndSilence);
     }
 
     public Task<Stream> CaptureUtteranceAsync(
         CancellationToken cancellationToken = default,
         Action<float>? onLevel = null,
-        bool waitForSpeech = false)
+        bool waitForSpeech = false,
+        TimeSpan? endSilence = null)
     {
         return CaptureCoreAsync(
             cancellationToken,
             onLevel,
             waitForSpeech,
-            endOnSilence: true);
+            endOnSilence: true,
+            endSilence: endSilence ?? EndSilence);
     }
 
     private async Task<Stream> CaptureCoreAsync(
         CancellationToken cancellationToken,
         Action<float>? onLevel,
         bool waitForSpeech,
-        bool endOnSilence)
+        bool endOnSilence,
+        TimeSpan endSilence)
     {
         using var device = AudioDevices.ResolveCapture(_deviceId);
         var builder = new WasapiRecorderBuilder().WithFormat(RecognitionFormat);
@@ -95,7 +99,7 @@ internal sealed class WindowsMicrophone : IAudioCapture
 
                     if (speechHeard &&
                         destination.Length >= MinimumSpeechBytes &&
-                        silence.Elapsed >= EndSilence)
+                        silence.Elapsed >= endSilence)
                     {
                         break;
                     }

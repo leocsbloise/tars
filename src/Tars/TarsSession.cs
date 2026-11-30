@@ -5,9 +5,12 @@ namespace Tars;
 
 internal sealed class TarsSession
 {
+    private const string ProfileMarker = "Perfil do usuário (preenchido no onboarding";
+
     private readonly IChatClient _chat;
     private readonly ChatOptions _options;
     private readonly List<ChatMessage> _history;
+    private readonly object _gate = new();
 
     public TarsSession(IChatClient chat, ChatOptions options, IEnumerable<ChatMessage> systemMessages)
     {
@@ -16,14 +19,34 @@ internal sealed class TarsSession
         _history = [.. systemMessages];
     }
 
+    public void UpsertProfileBlock(string? block)
+    {
+        lock (_gate)
+        {
+            _history.RemoveAll(message =>
+                message.Role == ChatRole.System
+                && message.Text is { } text
+                && text.Contains(ProfileMarker, StringComparison.Ordinal));
+
+            if (!string.IsNullOrWhiteSpace(block))
+                _history.Insert(0, new ChatMessage(ChatRole.System, block.Trim()));
+        }
+    }
+
     public async IAsyncEnumerable<string> SendAsync(
         string userText,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        _history.Add(new ChatMessage(ChatRole.User, userText));
+        List<ChatMessage> snapshot;
+        lock (_gate)
+        {
+            _history.Add(new ChatMessage(ChatRole.User, userText));
+            snapshot = [.. _history];
+        }
+
         var updates = new List<ChatResponseUpdate>();
 
-        await foreach (var update in _chat.GetStreamingResponseAsync(_history, _options, cancellationToken))
+        await foreach (var update in _chat.GetStreamingResponseAsync(snapshot, _options, cancellationToken))
         {
             updates.Add(update);
 
@@ -31,6 +54,7 @@ internal sealed class TarsSession
                 yield return update.Text;
         }
 
-        _history.AddMessages(updates);
+        lock (_gate)
+            _history.AddMessages(updates);
     }
 }

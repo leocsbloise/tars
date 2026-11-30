@@ -5,8 +5,10 @@ using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using Windows.System;
 using Windows.UI;
 
 namespace Tars.App;
@@ -20,6 +22,9 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _visionTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private readonly CameraSession _camera = new();
     private readonly HandOverlayVisual _normalHand = new();
+    private readonly AtmospherePlayer _atmosphere = new();
+    private AtmosphereSettings _atmosphereSettings = AtmosphereSettingsStore.Load();
+    private bool _suppressAtmosphereToggle;
     private HandLandmarker? _landmarker;
 
     private int _mode;
@@ -42,18 +47,27 @@ public sealed partial class MainWindow : Window
     private bool _visionBusy;
     private bool _enrolling;
     private bool _wakeEnrolled;
+    private bool _shellReady;
+    private bool _welcomeStarted;
     private string? _captionOverride;
+    private string? _onboardingCaption;
 
     public MainWindow()
     {
         InitializeComponent();
 
         SystemBackdrop = null;
+        TrySetWindowIcon();
+        RegisterGlobalAccelerators();
         EnterFullScreen();
-        FullScreenToggleButton.Content = "JANELA";
+        SyncFullScreenButton();
 
         _normalHand.Attach(HandOverlay);
+        ApplyShellLock(ready: false);
+        ApplyAtmosphereSettingsToUi();
+        _atmosphere.ApplySettings(_atmosphereSettings);
 
+        _mesh.WelcomeIntroCompleted += OnWelcomeIntroCompleted;
         _client.MessageReceived += OnPipeMessage;
         _errorTimer.Tick += (_, _) =>
         {
@@ -64,8 +78,86 @@ public sealed partial class MainWindow : Window
         _visionTimer.Tick += OnVisionTick;
 
         Closed += OnClosed;
-        _ = InitializeVisionAsync();
         _ = _client.RunAsync(_lifetime.Token);
+    }
+
+    private void ApplyShellLock(bool ready)
+    {
+        _shellReady = ready;
+        SettingsButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        _atmosphere.SetShellReady(ready);
+        if (!ready)
+        {
+            _visionTimer.Stop();
+            _normalHand.Hide();
+            CameraPanel.Visibility = Visibility.Collapsed;
+            ClearHandHover();
+        }
+        else
+        {
+            _atmosphere.NotifyShellMode((ShellMode)Volatile.Read(ref _mode));
+        }
+    }
+
+    private void ApplyAtmosphereSettingsToUi()
+    {
+        _suppressAtmosphereToggle = true;
+        try
+        {
+            AtmosphereToggle.IsOn = _atmosphereSettings.Enabled;
+        }
+        finally
+        {
+            _suppressAtmosphereToggle = false;
+        }
+    }
+
+    private void OnAtmosphereToggled(object sender, RoutedEventArgs args)
+    {
+        if (_suppressAtmosphereToggle)
+            return;
+
+        _atmosphereSettings.Enabled = AtmosphereToggle.IsOn;
+        if (string.IsNullOrWhiteSpace(_atmosphereSettings.TrackPath))
+            _atmosphereSettings.TrackPath = AtmosphereSettingsStore.ResolveDefaultTrackPath() ?? "";
+
+        AtmosphereSettingsStore.Save(_atmosphereSettings);
+        _atmosphere.ApplySettings(_atmosphereSettings);
+        _atmosphere.SetShellReady(_shellReady);
+        _atmosphere.NotifyShellMode((ShellMode)Volatile.Read(ref _mode));
+    }
+
+    private void OnWelcomeIntroCompleted()
+    {
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            await _client.SendAsync(new WireMessage { Type = WireMessageType.OnboardingVisualDone });
+        });
+    }
+
+    private void TrySetWindowIcon()
+    {
+        try
+        {
+            var ico = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Icons", "tars.ico");
+            if (System.IO.File.Exists(ico))
+                AppWindow.SetIcon(ico);
+        }
+        catch
+        {
+            // ícone opcional
+        }
+    }
+
+    private void RegisterGlobalAccelerators()
+    {
+        // Reforça F11 no root (além do XAML) para funcionar com foco na malha.
+        if (Content is not UIElement root)
+            return;
+
+        var f11 = new KeyboardAccelerator { Key = VirtualKey.F11 };
+        f11.Invoked += OnF11Accelerator;
+        root.KeyboardAccelerators.Add(f11);
     }
 
     private void EnterFullScreen()
@@ -86,10 +178,33 @@ public sealed partial class MainWindow : Window
             ExitFullScreen();
         else
             EnterFullScreen();
+        SyncFullScreenButton();
+    }
+
+    private void SyncFullScreenButton()
+    {
+        FullScreenToggleButton.Content =
+            AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
+                ? "JANELA"
+                : "TELA CHEIA";
+    }
+
+    private void OnF11Accelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        ToggleFullScreen();
+        args.Handled = true;
+    }
+
+    private void OnExitApp(object sender, RoutedEventArgs args)
+    {
+        Close();
     }
 
     private async Task InitializeVisionAsync()
     {
+        if (!_shellReady)
+            return;
+
         try
         {
             _landmarker = await Task.Run(() => new HandLandmarker(HandLandmarker.ResolveModelsDirectory()));
@@ -140,6 +255,9 @@ public sealed partial class MainWindow : Window
 
     private async void OnToggleSettings(object sender, RoutedEventArgs args)
     {
+        if (!_shellReady)
+            return;
+
         if (_settingsOpen)
             await CloseSettingsAsync();
         else
@@ -244,7 +362,7 @@ public sealed partial class MainWindow : Window
         EnrollmentStartButton.IsEnabled = false;
         EnrollmentCommitButton.IsEnabled = false;
         EnrollmentProgressBar.Value = 0;
-        EnrollmentStatusText.Text = "Ouvindo… diga Ei Tars (0/8)";
+        EnrollmentStatusText.Text = $"Ouvindo… diga {WakeEnrollmentDefaults.Phrase} (0/{WakeEnrollmentDefaults.TargetSamples})";
         EnrollmentHintText.Text = "Fale com clareza. A barra de baixo mostra o volume do microfone.";
         UpdateEnrollmentLevel(0);
         System.Diagnostics.Debug.WriteLine("App: EnrollmentStart enviado");
@@ -265,7 +383,7 @@ public sealed partial class MainWindow : Window
         EnrollmentProgressBar.Value = 0;
         UpdateEnrollmentLevel(0);
         EnrollmentStatusText.Text = "Sem matricula";
-        EnrollmentHintText.Text = "Toque em MATRICULAR e diga Ei Tars varias vezes.";
+        EnrollmentHintText.Text = $"Toque em MATRICULAR e diga {WakeEnrollmentDefaults.Phrase} varias vezes (ate {WakeEnrollmentDefaults.TargetSamples}).";
         await _client.SendAsync(new WireMessage { Type = WireMessageType.EnrollmentClear });
     }
 
@@ -289,18 +407,12 @@ public sealed partial class MainWindow : Window
             CameraPanel.Visibility = Visibility.Collapsed;
     }
 
-    private void OnToggleFullScreen(object sender, RoutedEventArgs args)
-    {
+    private void OnToggleFullScreen(object sender, RoutedEventArgs args) =>
         ToggleFullScreen();
-        FullScreenToggleButton.Content =
-            AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
-                ? "JANELA"
-                : "TELA CHEIA";
-    }
 
     private async Task StartHandTrackingAsync()
     {
-        if (_settingsOpen || CameraDeviceCombo.SelectedItem is not CameraDeviceOption option)
+        if (!_shellReady || _settingsOpen || CameraDeviceCombo.SelectedItem is not CameraDeviceOption option)
             return;
 
         try
@@ -456,7 +568,53 @@ public sealed partial class MainWindow : Window
             case WireMessageType.EnrollmentProgress:
                 ApplyEnrollmentProgress(message);
                 break;
+
+            case WireMessageType.OnboardingPhase:
+                ApplyOnboardingPhase(message);
+                break;
+
+            case WireMessageType.Transcript:
+                if (!_shellReady && !string.IsNullOrWhiteSpace(message.Text))
+                {
+                    _onboardingCaption = message.Text;
+                    ApplyCaption();
+                }
+                break;
         }
+    }
+
+    private void ApplyOnboardingPhase(WireMessage message)
+    {
+        var phase = message.State ?? "";
+        _onboardingCaption = string.IsNullOrWhiteSpace(message.Text) ? phase : message.Text;
+
+        if (string.Equals(phase, WireOnboardingPhase.WelcomeVisual, StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyShellLock(ready: false);
+            if (!_welcomeStarted)
+            {
+                _welcomeStarted = true;
+                _mesh.StartWelcomeIntro();
+            }
+
+            ApplyCaption();
+            return;
+        }
+
+        if (string.Equals(phase, WireOnboardingPhase.Ready, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_welcomeStarted)
+                _mesh.SkipWelcomeIntro();
+
+            _onboardingCaption = null;
+            ApplyShellLock(ready: true);
+            ApplyCaption();
+            _ = InitializeVisionAsync();
+            return;
+        }
+
+        ApplyShellLock(ready: false);
+        ApplyCaption();
     }
 
     private void ApplyDevices(WireMessage message)
@@ -473,7 +631,7 @@ public sealed partial class MainWindow : Window
                 EnrollmentStatusText.Text = _wakeEnrolled ? "Matricula ativa" : "Sem matricula";
                 EnrollmentHintText.Text = _wakeEnrolled
                     ? "Pode apagar e rematricular quando quiser."
-                    : "Toque em MATRICULAR e diga Ei Tars varias vezes.";
+                    : $"Toque em MATRICULAR e diga {WakeEnrollmentDefaults.Phrase} varias vezes (ate {WakeEnrollmentDefaults.TargetSamples}).";
                 EnrollmentProgressBar.Value = _wakeEnrolled ? EnrollmentProgressBar.Maximum : 0;
             }
 
@@ -501,9 +659,21 @@ public sealed partial class MainWindow : Window
             EnrollmentStartButton.IsEnabled = true;
             EnrollmentCommitButton.IsEnabled = false;
             EnrollmentProgressBar.Value = EnrollmentProgressBar.Maximum;
-            EnrollmentHintText.Text = "Pronto. Feche as configs e diga Ei Tars para ativar.";
+            EnrollmentHintText.Text = $"Pronto. Feche as configs e diga {WakeEnrollmentDefaults.Phrase} para ativar.";
             UpdateEnrollmentLevel(0);
+            if (!_shellReady)
+            {
+                _onboardingCaption = "Matricula concluida";
+                ApplyCaption();
+            }
+
             return;
+        }
+
+        if (!_shellReady && !string.IsNullOrWhiteSpace(message.Text))
+        {
+            _onboardingCaption = message.Text;
+            ApplyCaption();
         }
 
         if (message.Value is < 0)
@@ -517,19 +687,19 @@ public sealed partial class MainWindow : Window
                 : message.Text;
             EnrollmentHintText.Text = _wakeEnrolled
                 ? "Pode apagar e rematricular quando quiser."
-                : "Toque em MATRICULAR e diga Ei Tars varias vezes.";
+                : $"Toque em MATRICULAR e diga {WakeEnrollmentDefaults.Phrase} varias vezes (ate {WakeEnrollmentDefaults.TargetSamples}).";
             UpdateEnrollmentLevel(0);
             return;
         }
 
         var count = (int)(message.Value ?? 0);
         EnrollmentProgressBar.Value = count;
-        EnrollmentCommitButton.IsEnabled = _enrolling && count >= 5;
+        EnrollmentCommitButton.IsEnabled = _enrolling && count >= WakeEnrollmentDefaults.MinimumSamples;
         EnrollmentStartButton.IsEnabled = !_enrolling;
         EnrollmentHintText.Text = string.IsNullOrWhiteSpace(message.Message)
-            ? (count >= 5
-                ? "Amostra ok. Pode CONCLUIR ou continuar ate 8."
-                : "Ouvindo… diga Ei Tars com clareza.")
+            ? (count >= WakeEnrollmentDefaults.MinimumSamples
+                ? $"Amostra ok. Pode CONCLUIR ou continuar ate {WakeEnrollmentDefaults.TargetSamples}."
+                : $"Ouvindo… diga {WakeEnrollmentDefaults.Phrase} com clareza.")
             : message.Message!;
     }
 
@@ -580,7 +750,7 @@ public sealed partial class MainWindow : Window
             ? "Whisper (local)"
             : string.Equals(id, "onnx", StringComparison.OrdinalIgnoreCase)
                 ? "ONNX (local)"
-                : "Matriculado (Ei Tars)";
+                : $"Matriculado ({WakeEnrollmentDefaults.Phrase})";
 
     private void ShowNotice(string? text)
     {
@@ -599,6 +769,7 @@ public sealed partial class MainWindow : Window
         }
 
         Volatile.Write(ref _mode, (int)mode);
+        _atmosphere.NotifyShellMode(mode);
         ApplyCaption();
     }
 
@@ -612,6 +783,12 @@ public sealed partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(_captionOverride))
         {
             Caption.Text = _captionOverride.ToUpperInvariant();
+            return;
+        }
+
+        if (!_shellReady && !string.IsNullOrWhiteSpace(_onboardingCaption))
+        {
+            Caption.Text = _onboardingCaption.ToUpperInvariant();
             return;
         }
 
@@ -629,6 +806,7 @@ public sealed partial class MainWindow : Window
     {
         _lifetime.Cancel();
         _visionTimer.Stop();
+        _atmosphere.Dispose();
         if (_settingsOpen)
             await _client.SendAsync(new WireMessage { Type = WireMessageType.VoiceResume });
         await _camera.DisposeAsync();

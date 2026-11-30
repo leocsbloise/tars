@@ -13,8 +13,22 @@ internal enum ShellMode
     Speaking
 }
 
+internal enum WelcomeIntroPhase
+{
+    None,
+    FormingWord,
+    HoldingWord,
+    MorphToCore,
+    Done
+}
+
 internal sealed class SpacetimeMesh
 {
+    private const double FormDurationSec = 2.2;
+    private const double HoldDurationSec = 10.0;
+    private const double MorphDurationSec = 3.6;
+    private const float MorphGatherPortion = 0.30f;
+
     private MeshPoint[] _mesh = [];
     private CorePoint[] _core = [];
     private int _columns;
@@ -39,10 +53,46 @@ internal sealed class SpacetimeMesh
     private float _gridWidth;
     private float _gridHeight;
 
+    private WelcomeIntroPhase _intro = WelcomeIntroPhase.None;
+    private double _introStartedAt = -1;
+    private double _phaseStartedAt;
+    private bool _introCompletedRaised;
+    private (float X, float Y)[] _wordTargets = [];
+    private (float X, float Y)[] _morphFrom = [];
+    private int[] _morphRank = [];
+    private int _boundaryCount;
+
+    public WelcomeIntroPhase IntroPhase => _intro;
+
+    public event Action? WelcomeIntroCompleted;
+
+    /// <summary>Disparado ao entrar em FormingWord / HoldingWord / MorphToCore / Done.</summary>
+    public event Action<WelcomeIntroPhase>? WelcomeIntroPhaseChanged;
+
     public void SetPanTarget(float panX, float panY)
     {
         _targetPanX = panX;
         _targetPanY = panY;
+    }
+
+    public void StartWelcomeIntro()
+    {
+        _intro = WelcomeIntroPhase.FormingWord;
+        _introStartedAt = -1;
+        _phaseStartedAt = 0;
+        _introCompletedRaised = false;
+        _wordTargets = [];
+        _morphFrom = [];
+        _morphRank = [];
+        WelcomeIntroPhaseChanged?.Invoke(WelcomeIntroPhase.FormingWord);
+    }
+
+    public void SkipWelcomeIntro()
+    {
+        _intro = WelcomeIntroPhase.Done;
+        _introCompletedRaised = true;
+        _morphFrom = [];
+        _morphRank = [];
     }
 
     public void Draw(
@@ -60,11 +110,14 @@ internal sealed class SpacetimeMesh
             return;
 
         Ensure(width, height);
+        AdvanceIntro(time, width, height);
 
         _panX += (_targetPanX - _panX) * 0.22f;
         _panY += (_targetPanY - _panY) * 0.22f;
 
-        var presence = Math.Clamp(handPresence, 0f, 1f);
+        var presence = _intro is WelcomeIntroPhase.FormingWord or WelcomeIntroPhase.HoldingWord or WelcomeIntroPhase.MorphToCore
+            ? 0f
+            : Math.Clamp(handPresence, 0f, 1f);
         _hand += (presence - _hand) * 0.22f;
 
         var targetX = Math.Clamp(handNormX, 0f, 1f) * _width;
@@ -86,8 +139,265 @@ internal sealed class SpacetimeMesh
         var geometry = mode is ShellMode.Thinking or ShellMode.Armed ? ShellMode.Listening : mode;
         var agentScreenX = _agentX + _panX;
         var agentScreenY = _agentY + _panY;
-        DrawMesh(session, time, geometry, _audio, agentScreenX, agentScreenY);
-        DrawCore(session, time, geometry, _audio, agentScreenX, agentScreenY);
+        var hideAgentHole = _intro is WelcomeIntroPhase.FormingWord or WelcomeIntroPhase.HoldingWord;
+        DrawMesh(session, time, geometry, _audio, agentScreenX, agentScreenY, hideAgentHole);
+
+        if (_intro is WelcomeIntroPhase.FormingWord or WelcomeIntroPhase.HoldingWord or WelcomeIntroPhase.MorphToCore)
+            DrawWelcomeIntro(session, time, agentScreenX, agentScreenY);
+        else
+            DrawCore(session, time, geometry, _audio, agentScreenX, agentScreenY);
+    }
+
+    private void AdvanceIntro(double time, float width, float height)
+    {
+        if (_intro is WelcomeIntroPhase.None or WelcomeIntroPhase.Done)
+            return;
+
+        if (_introStartedAt < 0)
+        {
+            _introStartedAt = time;
+            _phaseStartedAt = time;
+            EnsureWordTargets(width, height);
+            ScatterCoreForIntro();
+        }
+
+        var elapsed = time - _phaseStartedAt;
+        switch (_intro)
+        {
+            case WelcomeIntroPhase.FormingWord when elapsed >= FormDurationSec:
+                _intro = WelcomeIntroPhase.HoldingWord;
+                _phaseStartedAt = time;
+                WelcomeIntroPhaseChanged?.Invoke(WelcomeIntroPhase.HoldingWord);
+                break;
+            case WelcomeIntroPhase.HoldingWord when elapsed >= HoldDurationSec:
+                _intro = WelcomeIntroPhase.MorphToCore;
+                _phaseStartedAt = time;
+                _morphFrom = [];
+                _morphRank = [];
+                WelcomeIntroPhaseChanged?.Invoke(WelcomeIntroPhase.MorphToCore);
+                break;
+            case WelcomeIntroPhase.MorphToCore when elapsed >= MorphDurationSec:
+                _intro = WelcomeIntroPhase.Done;
+                if (!_introCompletedRaised)
+                {
+                    _introCompletedRaised = true;
+                    WelcomeIntroPhaseChanged?.Invoke(WelcomeIntroPhase.Done);
+                    WelcomeIntroCompleted?.Invoke();
+                }
+                break;
+        }
+    }
+
+    private void EnsureWordTargets(float width, float height)
+    {
+        if (_wordTargets.Length == _core.Length && _wordTargets.Length > 0)
+            return;
+
+        var sampled = WelcomeGlyph.SampleTargets(_core.Length, width, height);
+        _wordTargets = sampled.ToArray();
+    }
+
+    private void ScatterCoreForIntro()
+    {
+        var rng = new Random(42);
+        for (var i = 0; i < _core.Length; i++)
+        {
+            ref var point = ref _core[i];
+            var angle = (float)(rng.NextDouble() * Math.PI * 2);
+            var radius = _coreRadius * (0.2f + (float)rng.NextDouble() * 1.8f);
+            point.X = _agentX + MathF.Cos(angle) * radius;
+            point.Y = _agentY + MathF.Sin(angle) * radius;
+            point.Size = 1.1f;
+            point.Alpha = 0.15f;
+        }
+    }
+
+    private void DrawWelcomeIntro(CanvasDrawingSession session, double time, float agentScreenX, float agentScreenY)
+    {
+        EnsureWordTargets(_width, _height);
+        var phaseElapsed = (float)(time - _phaseStartedAt);
+        var t = (float)time;
+
+        if (_intro == WelcomeIntroPhase.MorphToCore && _morphFrom.Length != _core.Length)
+            BeginMorphAssemble();
+
+        var morphT = Math.Clamp(phaseElapsed / (float)MorphDurationSec, 0f, 1f);
+
+        for (var i = 0; i < _core.Length; i++)
+        {
+            ref var point = ref _core[i];
+            float targetX;
+            float targetY;
+            float targetSize;
+            float targetAlpha;
+            float lerp;
+
+            if (_intro == WelcomeIntroPhase.MorphToCore)
+            {
+                ComputeAssembleMorphTarget(
+                    i,
+                    point,
+                    agentScreenX,
+                    agentScreenY,
+                    t,
+                    morphT,
+                    out targetX,
+                    out targetY,
+                    out targetSize,
+                    out targetAlpha,
+                    out lerp);
+            }
+            else
+            {
+                var word = _wordTargets[i % _wordTargets.Length];
+                var form = _intro == WelcomeIntroPhase.FormingWord
+                    ? EaseOutCubic(Math.Clamp(phaseElapsed / (float)FormDurationSec, 0f, 1f))
+                    : 1f;
+                var breathX = MathF.Sin(t * 1.4f + i * 0.07f) * 1.2f;
+                var breathY = MathF.Cos(t * 1.1f + i * 0.05f) * 0.8f;
+                targetX = word.X + breathX * form * 0.15f;
+                targetY = word.Y + breathY * form;
+                targetSize = 1.25f + form * 0.45f;
+                targetAlpha = 0.35f + form * 0.55f;
+                lerp = _intro == WelcomeIntroPhase.FormingWord ? 0.12f + form * 0.16f : 0.28f;
+            }
+
+            point.X += (targetX - point.X) * lerp;
+            point.Y += (targetY - point.Y) * lerp;
+            point.Size += (targetSize - point.Size) * 0.22f;
+            point.Alpha += (targetAlpha - point.Alpha) * 0.22f;
+
+            var alpha = (byte)(Math.Clamp(point.Alpha, 0f, 1f) * 255f);
+            session.FillCircle(point.X, point.Y, Math.Max(0.7f, point.Size), Color.FromArgb(alpha, 240, 242, 245));
+        }
+    }
+
+    private void BeginMorphAssemble()
+    {
+        _morphFrom = new (float X, float Y)[_core.Length];
+        for (var i = 0; i < _core.Length; i++)
+            _morphFrom[i] = (_core[i].X, _core[i].Y);
+
+        // Borda por ângulo; depois anéis internos (ondas) por ring + ângulo — mesma lógica sequencial.
+        var order = Enumerable.Range(0, _core.Length)
+            .OrderBy(i => _core[i].Boundary ? 0 : 1)
+            .ThenBy(i => _core[i].Ring)
+            .ThenBy(i => _core[i].Theta)
+            .ToArray();
+
+        _boundaryCount = order.Count(i => _core[i].Boundary);
+        _morphRank = new int[_core.Length];
+        for (var rank = 0; rank < order.Length; rank++)
+            _morphRank[order[rank]] = rank;
+    }
+
+    private void ComputeAssembleMorphTarget(
+        int index,
+        in CorePoint point,
+        float agentScreenX,
+        float agentScreenY,
+        float t,
+        float morphT,
+        out float targetX,
+        out float targetY,
+        out float targetSize,
+        out float targetAlpha,
+        out float lerp)
+    {
+        var from = _morphFrom.Length == _core.Length
+            ? _morphFrom[index]
+            : _wordTargets[index % _wordTargets.Length];
+        var (coreX, coreY, coreSize, coreAlpha) = CoreHome(point, agentScreenX, agentScreenY, t);
+
+        // Núcleo aglomerado: blob apertado no centro da bola.
+        var seed = index * 2.399f;
+        var clusterX = agentScreenX + MathF.Cos(seed) * 4.5f;
+        var clusterY = agentScreenY + MathF.Sin(seed * 1.7f) * 4.5f;
+
+        if (morphT < MorphGatherPortion)
+        {
+            var gather = EaseInOutCubic(morphT / MorphGatherPortion);
+            targetX = from.X + (clusterX - from.X) * gather;
+            targetY = from.Y + (clusterY - from.Y) * gather;
+            targetSize = 1.55f - gather * 0.25f;
+            targetAlpha = 0.92f - gather * 0.15f;
+            lerp = 0.28f + gather * 0.12f;
+            return;
+        }
+
+        var expandT = (morphT - MorphGatherPortion) / (1f - MorphGatherPortion);
+        var n = Math.Max(1, _core.Length);
+        var rank = _morphRank.Length == _core.Length ? _morphRank[index] : index;
+        // Uma a uma, com leve overlap para não ficar travado.
+        var start = rank / (float)n * 0.90f;
+        var slot = Math.Max(0.045f, 1.8f / n);
+        var localT = Math.Clamp((expandT - start) / slot, 0f, 1f);
+        localT = EaseOutCubic(localT);
+
+        if (localT <= 0.001f)
+        {
+            targetX = clusterX;
+            targetY = clusterY;
+            targetSize = 1.25f;
+            targetAlpha = 0.75f;
+            lerp = 0.35f;
+            return;
+        }
+
+        targetX = clusterX + (coreX - clusterX) * localT;
+        targetY = clusterY + (coreY - clusterY) * localT;
+        targetSize = 1.25f + (coreSize - 1.25f) * localT;
+        targetAlpha = 0.75f + (coreAlpha - 0.75f) * localT;
+        lerp = 0.40f + localT * 0.12f;
+    }
+
+    private (float X, float Y, float Size, float Alpha) CoreHome(
+        in CorePoint point,
+        float agentScreenX,
+        float agentScreenY,
+        float t)
+    {
+        var radius = _coreRadius;
+        if (point.Boundary)
+        {
+            var offset = MathF.Sin(t * 1.6f + point.Theta * 2f) * 1.4f;
+            return (
+                agentScreenX + MathF.Cos(point.Theta) * (radius + offset),
+                agentScreenY + MathF.Sin(point.Theta) * (radius + offset),
+                1.35f,
+                0.62f);
+        }
+
+        var normX = point.HomeRelX;
+        var maxHalf = MathF.Sqrt(Math.Max(0.02f, 1f - normX * normX));
+        var envelope = MathF.Cos(normX * MathF.PI * 0.48f);
+        var band = point.Ring % 3 - 1f;
+        var wave = MathF.Sin(normX * MathF.PI * 2.2f + t * 1.8f + band * 0.9f) * 0.08f * envelope;
+        var yPos = band * 0.14f * envelope + wave;
+        var clamped = Math.Clamp(yPos, -maxHalf * 0.85f, maxHalf * 0.85f);
+        return (
+            agentScreenX + normX * (radius * 0.88f),
+            agentScreenY + clamped * (radius * 0.88f),
+            1.3f,
+            0.48f);
+    }
+
+    private static float EaseOutCubic(float x)
+    {
+        var inv = 1f - x;
+        return 1f - inv * inv * inv;
+    }
+
+    private static float EaseInCubic(float x)
+    {
+        return x * x * x;
+    }
+
+    private static float EaseInOutCubic(float x)
+    {
+        return x < 0.5f
+            ? 4f * x * x * x
+            : 1f - MathF.Pow(-2f * x + 2f, 3f) / 2f;
     }
 
     private void Ensure(float width, float height)
@@ -188,14 +498,16 @@ internal sealed class SpacetimeMesh
         ShellMode mode,
         float audio,
         float agentScreenX,
-        float agentScreenY)
+        float agentScreenY,
+        bool hideAgentHole = false)
     {
         var radius = _coreRadius;
         var reach = Math.Max(_width, _height) * 0.52f;
         var hoverRadius = Math.Max(88f, Math.Min(_width, _height) * 0.16f);
         var hoverDepth = 14f + _hoverStrength * 10f;
         var rub = (float)(0.55 + 0.45 * Math.Sin(time * 7.5));
-        var agentVisible = agentScreenX > -radius * 1.2f
+        var agentVisible = !hideAgentHole
+            && agentScreenX > -radius * 1.2f
             && agentScreenX < _width + radius * 1.2f
             && agentScreenY > -radius * 1.2f
             && agentScreenY < _height + radius * 1.2f;

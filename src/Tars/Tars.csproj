@@ -28,6 +28,10 @@
     <None Update="Assets\OnboardingTts\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <Content Include="native\win-x64\rnnoise.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>rnnoise.dll</Link>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>

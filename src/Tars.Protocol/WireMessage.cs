@@ -29,6 +29,17 @@ public static class WireMessageType
     public const string SetBrowserEnabled = "SetBrowserEnabled";
     public const string MeshCommand = "MeshCommand";
     public const string MeshResult = "MeshResult";
+    public const string MicCalibrateStart = "MicCalibrateStart";
+    public const string MicCalibrateCancel = "MicCalibrateCancel";
+    public const string MicCalibrateProgress = "MicCalibrateProgress";
+}
+
+public static class WireMicCalibrateStep
+{
+    public const string Silence = "silence";
+    public const string Speech = "speech";
+    public const string Done = "done";
+    public const string Failed = "failed";
 }
 
 public static class WireBrowserAction

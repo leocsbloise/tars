@@ -16,7 +16,7 @@ internal static class BrowserTools
     public static Task<string> ShowAsync(CancellationToken cancellationToken = default) =>
         Bridge.ExecuteAsync(WireBrowserAction.Show, cancellationToken: cancellationToken);
 
-    [Description("Esconde o painel do browser embutido no Tars.")]
+    [Description("Fecha de verdade o browser embutido (para midia e destroi o WebView2). Reabrir custa inicializar de novo.")]
     public static Task<string> HideAsync(CancellationToken cancellationToken = default) =>
         Bridge.ExecuteAsync(WireBrowserAction.Hide, cancellationToken: cancellationToken);
 

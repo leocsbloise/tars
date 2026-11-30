@@ -273,13 +273,83 @@
 
                         <StackPanel Spacing="12">
                             <TextBlock
+                                Text="MICROFONE"
+                                FontFamily="{StaticResource InterMedium}"
+                                FontSize="11"
+                                CharacterSpacing="200"
+                                Foreground="{StaticResource CaptionBrush}" />
+                            <TextBlock
+                                Text="Calibração do gate de ruído (local)"
+                                FontFamily="{StaticResource Inter}"
+                                FontSize="12"
+                                Foreground="{StaticResource CaptionBrush}"
+                                Opacity="0.8" />
+                            <Border
+                                x:Name="MicCalibratePanel"
+                                Padding="14,12"
+                                Background="#18FFFFFF"
+                                BorderBrush="{StaticResource GhostBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6">
+                                <StackPanel Spacing="10">
+                                    <TextBlock
+                                        x:Name="MicCalibrateStatusText"
+                                        Text="Sem calibração"
+                                        FontFamily="{StaticResource InterMedium}"
+                                        FontSize="14"
+                                        Foreground="#EEF2F7" />
+                                    <TextBlock
+                                        x:Name="MicCalibrateHintText"
+                                        Text="Toque em CALIBRAR e siga o silêncio e a fala. O medidor mostra o volume ao vivo."
+                                        FontFamily="{StaticResource Inter}"
+                                        FontSize="12"
+                                        Foreground="{StaticResource CaptionBrush}"
+                                        Opacity="0.85"
+                                        TextWrapping="Wrap" />
+                                    <ProgressBar
+                                        x:Name="MicCalibrateProgressBar"
+                                        Minimum="0"
+                                        Maximum="1"
+                                        Value="0"
+                                        Height="6"
+                                        IsIndeterminate="False" />
+                                    <Grid Height="8">
+                                        <Border Background="#22FFFFFF" CornerRadius="4" />
+                                        <Border
+                                            x:Name="MicCalibrateLevelFill"
+                                            HorizontalAlignment="Left"
+                                            Width="0"
+                                            Background="#AAD4E8"
+                                            CornerRadius="4" />
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                        <Button
+                                            x:Name="MicCalibrateStartButton"
+                                            Content="CALIBRAR"
+                                            Style="{StaticResource GhostButton}"
+                                            Click="OnMicCalibrateStart" />
+                                        <Button
+                                            x:Name="MicCalibrateCancelButton"
+                                            Content="CANCELAR"
+                                            Style="{StaticResource GhostButton}"
+                                            IsEnabled="False"
+                                            Click="OnMicCalibrateCancel" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <Border Height="1" Background="#22FFFFFF" />
+
+                        <StackPanel Spacing="12">
+                            <TextBlock
                                 Text="CAMERA"
                                 FontFamily="{StaticResource InterMedium}"
                                 FontSize="11"
                                 CharacterSpacing="200"
                                 Foreground="{StaticResource CaptionBrush}" />
                             <TextBlock
-                                Text="Visao para hover e pinca na malha"
+                                Text="Visão para hover e pinça na malha"
                                 FontFamily="{StaticResource Inter}"
                                 FontSize="12"
                                 Foreground="{StaticResource CaptionBrush}"

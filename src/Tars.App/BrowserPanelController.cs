@@ -17,6 +17,7 @@ internal sealed class BrowserPanelController
     private WebView2? _webView;
     private bool _initialized;
     private Task? _initTask;
+    private Task? _shutdownTask;
     private int _visible;
     private double _placedLeft = double.NaN;
     private double _placedTop = double.NaN;
@@ -37,7 +38,7 @@ internal sealed class BrowserPanelController
         _closeButton = closeButton;
         _onVisibilityChanged = onVisibilityChanged;
         _resizeEntity = resizeEntity;
-        _closeButton.Click += (_, _) => SetVisible(false);
+        _closeButton.Click += (_, _) => _ = ShutdownAsync();
     }
 
     /// <summary>Thread-safe (OnDraw / UI). Não ler DependencyObject fora da UI thread.</summary>
@@ -49,16 +50,110 @@ internal sealed class BrowserPanelController
     {
         if (!visible)
         {
+            _ = ShutdownAsync();
+            return;
+        }
+
+        Interlocked.Exchange(ref _visible, 1);
+        _layer.Visibility = Visibility.Visible;
+        // WebView2 só sob Show/Goto (EnsureInitialized em ExecuteAsync), não no toggle visual.
+        _onVisibilityChanged();
+    }
+
+    /// <summary>
+    /// Fecha de verdade: para mídia, navega para blank e destrói o WebView2.
+    /// Reabrir custa EnsureCoreWebView2 de novo — intencional.
+    /// </summary>
+    public Task ShutdownAsync()
+    {
+        _shutdownTask ??= ShutdownCoreAsync();
+        return _shutdownTask;
+    }
+
+    private async Task ShutdownCoreAsync()
+    {
+        try
+        {
             _placedLeft = double.NaN;
             _placedTop = double.NaN;
             _placedW = double.NaN;
             _placedH = double.NaN;
-        }
+            Interlocked.Exchange(ref _visible, 0);
+            _layer.Visibility = Visibility.Collapsed;
+            _onVisibilityChanged();
 
-        Interlocked.Exchange(ref _visible, visible ? 1 : 0);
-        _layer.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        // WebView2 só sob Show/Goto (EnsureInitialized em ExecuteAsync), não no toggle visual.
-        _onVisibilityChanged();
+            var webView = _webView;
+            if (webView is null)
+                return;
+
+            try
+            {
+                if (webView.CoreWebView2 is not null)
+                {
+                    // Para vídeo/áudio antes de destruir (YouTube etc. no background).
+                    try
+                    {
+                        await webView.ExecuteScriptAsync(
+                            """
+                            (() => {
+                              try {
+                                document.querySelectorAll('video,audio').forEach(el => {
+                                  try { el.pause(); } catch (_) {}
+                                  try { el.src = ''; el.removeAttribute('src'); el.load?.(); } catch (_) {}
+                                });
+                                if (window.speechSynthesis) speechSynthesis.cancel();
+                              } catch (_) {}
+                              return true;
+                            })()
+                            """);
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+
+                    try
+                    {
+                        webView.CoreWebView2.Stop();
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+
+                    try
+                    {
+                        webView.CoreWebView2.Navigate("about:blank");
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+            }
+            catch
+            {
+                // ignore
+            }
+
+            _host.Children.Clear();
+            try
+            {
+                webView.Close();
+            }
+            catch
+            {
+                // ignore
+            }
+
+            _webView = null;
+            _initialized = false;
+            _initTask = null;
+        }
+        finally
+        {
+            _shutdownTask = null;
+        }
     }
 
     /// <summary>Posiciona o portal na tela (Canvas), só se mudou de verdade.</summary>
@@ -94,11 +189,23 @@ internal sealed class BrowserPanelController
 
     public async Task EnsureInitializedAsync()
     {
-        if (_initialized)
+        if (_shutdownTask is not null)
+            await _shutdownTask;
+
+        if (_initialized && _webView?.CoreWebView2 is not null)
             return;
 
+        _initialized = false;
         _initTask ??= InitializeCoreAsync();
-        await _initTask;
+        try
+        {
+            await _initTask;
+        }
+        finally
+        {
+            if (!_initialized)
+                _initTask = null;
+        }
     }
 
     public async Task<WireMessage> ExecuteAsync(WireMessage command)
@@ -123,7 +230,7 @@ internal sealed class BrowserPanelController
             return action switch
             {
                 WireBrowserAction.Show => Show(requestId),
-                WireBrowserAction.Hide => Hide(requestId),
+                WireBrowserAction.Hide => await HideAsync(requestId),
                 WireBrowserAction.Resize => Resize(requestId, command.Width, command.Height, command.Text, command.Message),
                 WireBrowserAction.Goto => await GotoAsync(requestId, command.Text),
                 WireBrowserAction.Snapshot => await SnapshotAsync(requestId),
@@ -169,10 +276,10 @@ internal sealed class BrowserPanelController
         return Ok(requestId, "Browser visivel.");
     }
 
-    private WireMessage Hide(string requestId)
+    private async Task<WireMessage> HideAsync(string requestId)
     {
-        SetVisible(false);
-        return Ok(requestId, "Browser oculto.");
+        await ShutdownAsync();
+        return Ok(requestId, "Browser fechado (WebView destruido).");
     }
 
     private WireMessage Resize(string requestId, float? width, float? height, string? text, string? message)

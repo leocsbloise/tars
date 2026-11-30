@@ -3,6 +3,7 @@ using Tars;
 using Tars.Browser;
 using Tars.Mesh;
 using Tars.Protocol;
+using Tars.Voice.Dsp;
 using Tars.Voice.Wake;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -89,7 +90,9 @@ using var elevenLabs = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
 elevenLabs.DefaultRequestHeaders.Add("xi-api-key", elevenKey);
 
 var session = new TarsSession(chatClient, chatOptions, systemMessages);
-var microphone = new WindowsMicrophone();
+var micGateCalibration = MicGateCalibrationStore.Load();
+using var audioPreprocessor = AudioPreprocessorFactory.Create(configuration, micGateCalibration);
+var microphone = new WindowsMicrophone(audioPreprocessor);
 ISpeechToTextClient speechToText = new ElevenSpeechToText(elevenLabs);
 var textToSpeech = await ElevenSpeechSynthesizer.CreateAsync(
     elevenLabs,
@@ -148,6 +151,7 @@ if (args.Contains("--host"))
         });
     }
 
+    var bargeOptions = BargeInOptions.FromConfiguration(configuration);
     var host = new TarsHost(
         session,
         microphone,
@@ -160,6 +164,8 @@ if (args.Contains("--host"))
         userProfiles,
         browserBridge,
         meshBridge,
+        audioPreprocessor,
+        bargeOptions,
         wakeEngine,
         configPath);
     await host.RunAsync();

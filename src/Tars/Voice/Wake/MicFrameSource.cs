@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using Tars.Voice.Dsp;
 
 namespace Tars.Voice.Wake;
 
@@ -9,6 +11,7 @@ internal sealed class MicFrameSource : IAudioFrameSource, IAsyncDisposable
     private static readonly WaveFormat Format = new(16000, 16, 1);
 
     private readonly string? _deviceId;
+    private readonly IAudioPreprocessor? _preprocessor;
     private readonly CancellationTokenSource _lifetime = new();
     private WasapiRecorder? _recorder;
     private IAsyncEnumerator<AudioBuffer>? _enumerator;
@@ -16,9 +19,10 @@ internal sealed class MicFrameSource : IAudioFrameSource, IAsyncDisposable
     private int _carryLength;
     private bool _started;
 
-    public MicFrameSource(string? deviceId)
+    public MicFrameSource(string? deviceId, IAudioPreprocessor? preprocessor = null)
     {
         _deviceId = deviceId;
+        _preprocessor = preprocessor;
     }
 
     public int SampleRate => 16000;
@@ -63,7 +67,14 @@ internal sealed class MicFrameSource : IAudioFrameSource, IAsyncDisposable
             if (!moved)
                 return written > 0;
 
-            var samples = _enumerator.Current.Data.Span;
+            var raw = _enumerator.Current.Data.Span;
+            var samples = raw.ToArray();
+            if (_preprocessor is not null && samples.Length >= 2)
+            {
+                var pcm = MemoryMarshal.Cast<byte, short>(samples.AsSpan());
+                _preprocessor.Process(pcm, Format.SampleRate);
+            }
+
             OnLevel?.Invoke(AudioLevel.FromPcm16(samples));
 
             var need = buffer.Length - written;
@@ -74,12 +85,12 @@ internal sealed class MicFrameSource : IAudioFrameSource, IAsyncDisposable
             }
             else
             {
-                samples[..need].CopyTo(buffer.Span[written..]);
+                samples.AsSpan(0, need).CopyTo(buffer.Span[written..]);
                 written += need;
                 var rest = samples.Length - need;
                 if (_carry.Length < rest)
                     _carry = new byte[rest];
-                samples[need..].CopyTo(_carry);
+                samples.AsSpan(need).CopyTo(_carry);
                 _carryLength = rest;
             }
         }

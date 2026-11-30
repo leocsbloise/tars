@@ -2,6 +2,7 @@ using System.Text;
 using Tars.Browser;
 using Tars.Mesh;
 using Tars.Protocol;
+using Tars.Voice.Dsp;
 using Tars.Voice.Wake;
 using Microsoft.Extensions.AI;
 
@@ -24,6 +25,9 @@ internal sealed class TarsHost
     private readonly OnboardingController _onboarding;
     private readonly BrowserPipeBridge _browser;
     private readonly MeshPipeBridge _mesh;
+    private readonly IAudioPreprocessor _preprocessor;
+    private readonly BargeInMonitor _bargeIn;
+    private readonly BargeInOptions _bargeOptions;
     private readonly string _configPath;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
@@ -32,13 +36,16 @@ internal sealed class TarsHost
     private CancellationTokenSource? _turn;
     private CancellationTokenSource? _capture;
     private CancellationTokenSource? _enrollmentCts;
+    private CancellationTokenSource? _micCalibrateCts;
     private TaskCompletionSource? _enrollmentDone;
     private long _lastLevelAt;
     private int _generation;
     private int _manualTurn;
     private int _voicePaused;
     private int _enrolling;
+    private int _micCalibrating;
     private int _onboardingActive;
+    private int _forceFollowUp;
     private string? _inputDeviceId;
     private string? _outputDeviceId;
 
@@ -54,6 +61,8 @@ internal sealed class TarsHost
         UserProfileStore profiles,
         BrowserPipeBridge browser,
         MeshPipeBridge mesh,
+        IAudioPreprocessor preprocessor,
+        BargeInOptions bargeOptions,
         WakeEngineKind initialWakeEngine,
         string configPath)
     {
@@ -69,7 +78,13 @@ internal sealed class TarsHost
         _profiles = profiles;
         _browser = browser;
         _mesh = mesh;
+        _preprocessor = preprocessor;
+        _bargeOptions = bargeOptions;
+        _bargeIn = new BargeInMonitor(preprocessor, bargeOptions);
         _configPath = configPath;
+        Console.WriteLine(_bargeOptions.Enabled
+            ? $"Barge-in: ligado (grace={_bargeOptions.GraceMs}ms, minSpeech={_bargeOptions.MinSpeechMs}ms)."
+            : "Barge-in: desligado.");
         _inputDeviceId = AudioDevices.DefaultCaptureId();
         _outputDeviceId = AudioDevices.DefaultRenderId();
         _microphone.SetDeviceId(_inputDeviceId);
@@ -170,6 +185,7 @@ internal sealed class TarsHost
             if (Volatile.Read(ref _manualTurn) != 0
                 || Volatile.Read(ref _voicePaused) != 0
                 || Volatile.Read(ref _enrolling) != 0
+                || Volatile.Read(ref _micCalibrating) != 0
                 || Volatile.Read(ref _onboardingActive) != 0)
             {
                 await Task.Delay(40, cancellationToken);
@@ -187,7 +203,7 @@ internal sealed class TarsHost
 
                 if (!_conversation.IsArmed)
                 {
-                    await using var frames = new MicFrameSource(_inputDeviceId) { OnLevel = PublishLevel };
+                    await using var frames = new MicFrameSource(_inputDeviceId, _preprocessor) { OnLevel = PublishLevel };
                     await _wake.WaitForWakeAsync(frames, turnToken);
                     if (turnToken.IsCancellationRequested || generation != Volatile.Read(ref _generation))
                         continue;
@@ -229,6 +245,8 @@ internal sealed class TarsHost
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                if (Interlocked.Exchange(ref _forceFollowUp, 0) == 1)
+                    _conversation.Arm();
             }
             catch (OperationCanceledException)
             {
@@ -266,6 +284,8 @@ internal sealed class TarsHost
 
             case WireMessageType.Cancel:
                 Interlocked.Exchange(ref _manualTurn, 0);
+                // Space / cancel durante fala: após parar, always-on entra em follow-up sem wake.
+                Interlocked.Exchange(ref _forceFollowUp, 1);
                 CancelTurn();
                 _conversation.Disarm();
                 await SendAsync(State(WireState.Idle));
@@ -319,6 +339,14 @@ internal sealed class TarsHost
 
             case WireMessageType.EnrollmentClear:
                 await ClearEnrollmentAsync();
+                break;
+
+            case WireMessageType.MicCalibrateStart:
+                await StartMicCalibrationAsync();
+                break;
+
+            case WireMessageType.MicCalibrateCancel:
+                await CancelMicCalibrationAsync();
                 break;
 
             case WireMessageType.OnboardingVisualDone:
@@ -484,6 +512,76 @@ internal sealed class TarsHost
             Value = -1,
             Text = "Matricula apagada"
         });
+    }
+
+    private async Task StartMicCalibrationAsync()
+    {
+        if (Volatile.Read(ref _enrolling) != 0 || Volatile.Read(ref _onboardingActive) != 0)
+        {
+            await SendAsync(new WireMessage
+            {
+                Type = WireMessageType.MicCalibrateProgress,
+                State = WireMicCalibrateStep.Failed,
+                Value = 1,
+                Text = "Calibração indisponível",
+                Message = "Termine a matrícula ou o onboarding antes de calibrar o microfone."
+            });
+            return;
+        }
+
+        await CancelMicCalibrationAsync();
+        CancelTurn();
+        _conversation.Disarm();
+        Interlocked.Exchange(ref _micCalibrating, 1);
+        _micCalibrateCts = new CancellationTokenSource();
+        var token = _micCalibrateCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var runner = new MicGateCalibrationRunner(
+                    _preprocessor,
+                    SendAsync,
+                    PublishLevel,
+                    _inputDeviceId);
+                await runner.RunAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                await SendAsync(new WireMessage
+                {
+                    Type = WireMessageType.MicCalibrateProgress,
+                    State = WireMicCalibrateStep.Failed,
+                    Value = 1,
+                    Text = "Calibração cancelada",
+                    Message = "Calibração cancelada."
+                });
+            }
+            catch (Exception ex)
+            {
+                await SendAsync(new WireMessage
+                {
+                    Type = WireMessageType.MicCalibrateProgress,
+                    State = WireMicCalibrateStep.Failed,
+                    Value = 1,
+                    Text = "Calibração falhou",
+                    Message = ex.Message
+                });
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _micCalibrating, 0);
+            }
+        }, CancellationToken.None);
+    }
+
+    private Task CancelMicCalibrationAsync()
+    {
+        _micCalibrateCts?.Cancel();
+        _micCalibrateCts?.Dispose();
+        _micCalibrateCts = null;
+        Interlocked.Exchange(ref _micCalibrating, 0);
+        return Task.CompletedTask;
     }
 
     private async Task RunEnrollmentAsync(CancellationToken cancellationToken)
@@ -730,20 +828,128 @@ internal sealed class TarsHost
         if (reply.Length == 0 || turnToken.IsCancellationRequested)
             return false;
 
-        if (!await EmitAsync(generation, State(WireState.Speaking), turnToken))
-            return false;
-
         var replyText = reply.ToString();
         Console.WriteLine($"TTS << {replyText}");
-        var spoken = await _textToSpeech.GetAudioAsync(replyText, cancellationToken: turnToken);
-        var content = spoken.Contents.OfType<DataContent>().FirstOrDefault();
-        if (content?.Data is { Length: > 0 } data)
+        var speak = await SpeakReplyAsync(replyText, generation, turnToken);
+        if (speak == SpeakOutcome.Barged)
         {
-            await using var playback = new MemoryStream(data.ToArray());
-            await _speaker.PlayAsync(playback, turnToken, PublishLevel);
+            if (!await EmitAsync(generation, State(WireState.Listening), turnToken))
+                return false;
+
+            try
+            {
+                await using var bargeAudio = await _microphone.CaptureUtteranceAsync(
+                    turnToken,
+                    PublishLevel,
+                    waitForSpeech: true,
+                    endSilence: TimeSpan.FromMilliseconds(800));
+                if (bargeAudio.Length < 1000 || turnToken.IsCancellationRequested)
+                    return false;
+
+                // Já estávamos em conversa — não exige wake de novo.
+                return await ProcessUtteranceAsync(
+                    generation,
+                    bargeAudio,
+                    turnToken,
+                    requireWake: false,
+                    bypassWake: true);
+            }
+            catch (OperationCanceledException) when (!turnToken.IsCancellationRequested)
+            {
+                return false;
+            }
         }
 
-        return !turnToken.IsCancellationRequested;
+        return speak == SpeakOutcome.Completed;
+    }
+
+    private async Task<SpeakOutcome> SpeakReplyAsync(
+        string replyText,
+        int generation,
+        CancellationToken turnToken)
+    {
+        if (!await EmitAsync(generation, State(WireState.Speaking), turnToken))
+            return SpeakOutcome.Cancelled;
+
+        var spoken = await _textToSpeech.GetAudioAsync(replyText, cancellationToken: turnToken);
+        if (turnToken.IsCancellationRequested)
+            return SpeakOutcome.Cancelled;
+
+        var content = spoken.Contents.OfType<DataContent>().FirstOrDefault();
+        if (content?.Data is not { Length: > 0 } data)
+            return SpeakOutcome.Failed;
+
+        await using var playback = new MemoryStream(data.ToArray());
+        if (!_bargeOptions.Enabled)
+        {
+            await _speaker.PlayAsync(playback, turnToken, PublishLevel);
+            return turnToken.IsCancellationRequested ? SpeakOutcome.Cancelled : SpeakOutcome.Completed;
+        }
+
+        using var playCts = CancellationTokenSource.CreateLinkedTokenSource(turnToken);
+        var playTask = _speaker.PlayAsync(playback, playCts.Token, PublishLevel);
+        var bargeTask = _bargeIn.WaitForBargeAsync(_inputDeviceId, PublishLevel, playCts.Token);
+
+        var done = await Task.WhenAny(playTask, bargeTask);
+        if (done == bargeTask)
+        {
+            var hit = false;
+            try
+            {
+                hit = await bargeTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            if (hit)
+            {
+                Console.WriteLine("Barge-in: voz detectada — interrompendo TTS.");
+                playCts.Cancel();
+                try
+                {
+                    await playTask;
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                return SpeakOutcome.Barged;
+            }
+        }
+
+        try
+        {
+            await playTask;
+        }
+        catch (OperationCanceledException) when (turnToken.IsCancellationRequested)
+        {
+            return SpeakOutcome.Cancelled;
+        }
+        catch (OperationCanceledException)
+        {
+            return SpeakOutcome.Cancelled;
+        }
+
+        // Cancela o monitor se o play terminou primeiro.
+        playCts.Cancel();
+        try
+        {
+            await bargeTask;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        return turnToken.IsCancellationRequested ? SpeakOutcome.Cancelled : SpeakOutcome.Completed;
+    }
+
+    private enum SpeakOutcome
+    {
+        Completed,
+        Barged,
+        Cancelled,
+        Failed
     }
 
     private async Task EmitWatchingStateAsync(int generation, CancellationToken cancellationToken)

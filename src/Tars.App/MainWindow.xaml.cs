@@ -49,6 +49,7 @@ public sealed partial class MainWindow : Window
     private bool _settingsOpen;
     private bool _mirrorPreview = true;
     private bool _exitConfirmOpen;
+    private bool _micCalibrating;
     private int _visionBusy;
     private bool _enrolling;
     private bool _wakeEnrolled;
@@ -277,6 +278,10 @@ public sealed partial class MainWindow : Window
         var esc = new KeyboardAccelerator { Key = VirtualKey.Escape };
         esc.Invoked += OnEscapeAccelerator;
         root.KeyboardAccelerators.Add(esc);
+
+        var space = new KeyboardAccelerator { Key = VirtualKey.Space };
+        space.Invoked += OnSpaceInterruptAccelerator;
+        root.KeyboardAccelerators.Add(space);
     }
 
     private void EnterFullScreen()
@@ -318,6 +323,17 @@ public sealed partial class MainWindow : Window
     {
         args.Handled = true;
         _ = ConfirmAndExitAsync();
+    }
+
+    private void OnSpaceInterruptAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        var mode = (ShellMode)Volatile.Read(ref _mode);
+        if (mode is not (ShellMode.Speaking or ShellMode.Thinking) || _settingsOpen || _exitConfirmOpen)
+            return;
+
+        args.Handled = true;
+        ShowNotice("INTERROMPIDO");
+        _ = _client.SendAsync(new WireMessage { Type = WireMessageType.Cancel });
     }
 
     private void OnExitApp(object sender, RoutedEventArgs args) =>
@@ -467,6 +483,18 @@ public sealed partial class MainWindow : Window
             await _client.SendAsync(new WireMessage { Type = WireMessageType.EnrollmentCancel });
         }
 
+        if (_micCalibrating)
+        {
+            _micCalibrating = false;
+            MicCalibrateStartButton.IsEnabled = true;
+            MicCalibrateCancelButton.IsEnabled = false;
+            MicCalibrateProgressBar.Value = 0;
+            UpdateMicCalibrateLevel(0);
+            MicCalibrateStatusText.Text = "Calibração cancelada";
+            MicCalibrateHintText.Text = "Toque em CALIBRAR para tentar de novo.";
+            await _client.SendAsync(new WireMessage { Type = WireMessageType.MicCalibrateCancel });
+        }
+
         _settingsOpen = false;
         SettingsLayer.Visibility = Visibility.Collapsed;
         Caption.Visibility = Visibility.Visible;
@@ -513,6 +541,62 @@ public sealed partial class MainWindow : Window
             Type = WireMessageType.SetWakeEngine,
             WakeEngine = option.Id
         });
+    }
+
+    private async void OnMicCalibrateStart(object sender, RoutedEventArgs args)
+    {
+        _micCalibrating = true;
+        MicCalibrateStartButton.IsEnabled = false;
+        MicCalibrateCancelButton.IsEnabled = true;
+        MicCalibrateProgressBar.Value = 0;
+        MicCalibrateStatusText.Text = "Iniciando…";
+        MicCalibrateHintText.Text = "Siga as instruções. O medidor mostra o volume ao vivo.";
+        UpdateMicCalibrateLevel(0);
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.MicCalibrateStart });
+    }
+
+    private async void OnMicCalibrateCancel(object sender, RoutedEventArgs args)
+    {
+        await _client.SendAsync(new WireMessage { Type = WireMessageType.MicCalibrateCancel });
+        _micCalibrating = false;
+        MicCalibrateStartButton.IsEnabled = true;
+        MicCalibrateCancelButton.IsEnabled = false;
+        MicCalibrateStatusText.Text = "Calibração cancelada";
+        MicCalibrateHintText.Text = "Toque em CALIBRAR para tentar de novo.";
+        MicCalibrateProgressBar.Value = 0;
+        UpdateMicCalibrateLevel(0);
+    }
+
+    private void ApplyMicCalibrateProgress(WireMessage message)
+    {
+        var step = message.State ?? "";
+        var title = string.IsNullOrWhiteSpace(message.Text) ? "Calibração" : message.Text!;
+        var hint = string.IsNullOrWhiteSpace(message.Message) ? "" : message.Message!;
+        MicCalibrateStatusText.Text = title;
+        if (!string.IsNullOrWhiteSpace(hint))
+            MicCalibrateHintText.Text = hint;
+        MicCalibrateProgressBar.Value = Math.Clamp(message.Value ?? 0, 0, 1);
+
+        var done = string.Equals(step, WireMicCalibrateStep.Done, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(step, WireMicCalibrateStep.Failed, StringComparison.OrdinalIgnoreCase);
+        if (done)
+        {
+            _micCalibrating = false;
+            MicCalibrateStartButton.IsEnabled = true;
+            MicCalibrateCancelButton.IsEnabled = false;
+        }
+        else
+        {
+            _micCalibrating = true;
+            MicCalibrateStartButton.IsEnabled = false;
+            MicCalibrateCancelButton.IsEnabled = true;
+        }
+    }
+
+    private void UpdateMicCalibrateLevel(float level)
+    {
+        var width = Math.Clamp(level, 0, 1) * Math.Max(0, MicCalibratePanel.ActualWidth - 28);
+        MicCalibrateLevelFill.Width = width;
     }
 
     private async void OnEnrollmentStart(object sender, RoutedEventArgs args)
@@ -750,6 +834,8 @@ public sealed partial class MainWindow : Window
                 SetLevel(message.Value ?? 0);
                 if (_enrolling)
                     UpdateEnrollmentLevel(message.Value ?? 0);
+                if (_micCalibrating)
+                    UpdateMicCalibrateLevel(message.Value ?? 0);
                 break;
 
             case WireMessageType.Error:
@@ -763,6 +849,10 @@ public sealed partial class MainWindow : Window
 
             case WireMessageType.EnrollmentProgress:
                 ApplyEnrollmentProgress(message);
+                break;
+
+            case WireMessageType.MicCalibrateProgress:
+                ApplyMicCalibrateProgress(message);
                 break;
 
             case WireMessageType.OnboardingPhase:

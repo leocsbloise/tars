@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using Tars.Voice.Dsp;
 
 namespace Tars;
 
@@ -12,7 +14,13 @@ internal sealed class WindowsMicrophone : IAudioCapture
     private const float SilenceThreshold = 0.045f;
     private const int MinimumSpeechBytes = 6400;
 
+    private readonly IAudioPreprocessor? _preprocessor;
     private string? _deviceId;
+
+    public WindowsMicrophone(IAudioPreprocessor? preprocessor = null)
+    {
+        _preprocessor = preprocessor;
+    }
 
     public void SetDeviceId(string? deviceId) =>
         _deviceId = string.IsNullOrWhiteSpace(deviceId) ? null : deviceId;
@@ -67,7 +75,10 @@ internal sealed class WindowsMicrophone : IAudioCapture
             {
                 await foreach (var buffer in recorder.CaptureAsync(cancellationToken))
                 {
-                    var samples = buffer.Data.Span;
+                    var raw = buffer.Data.Span;
+                    var samples = new byte[raw.Length];
+                    raw.CopyTo(samples);
+                    ApplyPreprocessor(samples);
                     var level = AudioLevel.FromPcm16(samples);
 
                     if (onLevel is not null && levelClock.ElapsedMilliseconds >= 33)
@@ -113,4 +124,14 @@ internal sealed class WindowsMicrophone : IAudioCapture
         destination.Position = 0;
         return destination;
     }
+
+    private void ApplyPreprocessor(Span<byte> pcmBytes)
+    {
+        if (_preprocessor is null || pcmBytes.Length < 2)
+            return;
+
+        var samples = MemoryMarshal.Cast<byte, short>(pcmBytes);
+        _preprocessor.Process(samples, RecognitionFormat.SampleRate);
+    }
 }
+
